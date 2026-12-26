@@ -119,7 +119,8 @@ details[open] > summary::after { transform: translateY(4px) rotate(225deg); }
 /* ---------- Piece list ---------- */
 .row, .row-head { display: grid; grid-template-columns: minmax(0, 1fr) 148px 44px; gap: 8px; align-items: center; }
 .row-head { font-size: .8125rem; font-weight: 600; color: var(--muted); padding: 0 2px 4px; }
-#rows { display: grid; gap: 8px; }
+.rows { display: grid; gap: 8px; }
+#offcuts-head { margin-top: 10px; }
 .stepper { display: grid; grid-template-columns: 44px 1fr 44px; border: 1px solid var(--field-line); border-radius: 12px; background: var(--field); overflow: hidden; }
 .stepper input { border: 0; border-radius: 0; padding: 8px 2px; text-align: center; font-variant-numeric: tabular-nums; }
 .stepper button { border: 0; background: var(--soft); font-size: 1.375rem; line-height: 1; color: var(--accent); transition: background .15s; }
@@ -127,8 +128,8 @@ details[open] > summary::after { transform: translateY(4px) rotate(225deg); }
 .stepper button:disabled { color: var(--muted); opacity: .5; cursor: default; }
 .stepper :focus-visible { outline-offset: -3px; }
 .stepper:has([aria-invalid="true"]) { border-color: var(--bad); }
-#add { width: 100%; border-style: dashed; border-color: var(--accent); color: var(--accent); }
-#add:hover { background: var(--accent-soft); }
+.add-btn { width: 100%; border-style: dashed; border-color: var(--accent); color: var(--accent); }
+.add-btn:hover { background: var(--accent-soft); }
 .err { color: var(--bad); font-size: .875rem; font-weight: 500; }
 .row .err { grid-column: 1 / -1; }
 .err:empty { display: none; }
@@ -317,9 +318,9 @@ td.wrapcell { white-space: normal; min-width: 150px; }
       <div class="head"><h2 id="pieces-h">Pieces needed</h2><span class="muted small" id="pieces-sum"></span></div>
       <div>
         <div class="row-head" aria-hidden="true"><span>Length (mm)</span><span>Quantity</span><span></span></div>
-        <div id="rows"></div>
+        <div class="rows" id="rows"></div>
         <div class="pieces-foot">
-          <button type="button" class="btn" id="add">+ Add size</button>
+          <button type="button" class="btn add-btn" id="add">+ Add size</button>
           <button type="button" class="btn" id="merge" hidden>Merge duplicates</button>
           <details id="bulk">
             <summary>Paste a list</summary>
@@ -334,6 +335,16 @@ td.wrapcell { white-space: normal; min-width: 150px; }
             <button type="button" class="btn" id="example">Example data</button>
           </div>
         </div>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="offcuts-h">
+      <div class="head"><h2 id="offcuts-h">Offcuts available</h2><span class="muted small" id="offcuts-sum"></span></div>
+      <div>
+        <p class="muted small" id="offcuts-help">Optional. Add pieces you already have, and the plan uses them where that saves new stock. At least 10 mm of each is kept as waste.</p>
+        <div class="row-head" id="offcuts-head" aria-hidden="true"><span>Length (mm)</span><span>Quantity</span><span></span></div>
+        <div class="rows" id="offcuts"></div>
+        <div class="pieces-foot"><button type="button" class="btn add-btn" id="add-offcut">+ Add offcut</button></div>
       </div>
     </section>
 
@@ -656,43 +667,288 @@ function solverModule() {
     return out;
   }
 
+  /* Can the items fit into B new stock pieces plus these offcuts?
+   * The bins have different sizes, so each gets a "filler" item that takes up
+   * its missing length. Fillers are too long to share a bin, so every bin
+   * holds exactly one and the equal-bin search above can be used unchanged. */
+  function fitsMixed(w, counts, U, caps, B, deadline, quick) {
+    const C = Math.max(U, ...caps), M = C + 1, need = new Map();
+    for (const c of [...Array(B).fill(U), ...caps]) need.set(M + C - c, (need.get(M + C - c) || 0) + 1);
+    const fill = [...need.keys()].sort((a, b) => b - a), k = fill.length;
+    const W = [...fill, ...w], N = [...fill.map((f) => need.get(f)), ...counts], cap = M + C, bins = B + caps.length;
+    if (!bins) return { r: sum(counts) ? 'no' : 'yes', bins: [] };
+    const unpack = (res) => {
+      if (res.r !== 'yes') return res;
+      const out = res.bins.map((bin) => ({ cap: cap - fill[bin.findIndex((c, i) => i < k && c)], bin: bin.slice(k) }));
+      return out.some((b) => !(b.cap >= 0)) ? { r: 'unknown' } : { r: 'yes', bins: out };
+    };
+    const start = now(), span = deadline - start;
+    let res = fitsInto(W, N, cap, bins, quick ? deadline : start + span * 0.15);
+    if (res.r !== 'unknown' || quick) return unpack(res);
+    const rel = relax(W, N, cap, start + span * 0.5);
+    if (rel && rel.bound > bins) return { r: 'no' };
+    const rounded = rel && roundRelaxation(rel, W, N, cap, bins, now() + (deadline - now()) * 0.5);
+    if (rounded) return unpack({ r: 'yes', bins: rounded });
+    return unpack(fitsInto(W, N, cap, bins, deadline));
+  }
+
+  /* Pack onto new stock and offcuts together. In order of importance:
+   *  1. use as few new stock pieces as possible;
+   *  2. use the least offcut length, so an offcut that saves nothing is left;
+   *  3. gather the waste on new stock into one large offcut.
+   * offcuts: [{ len, cap, count }]. `base` is the plan without any offcuts. */
+  function packMixed(items, U, offcuts, base, deadline) {
+    items = items.filter((p) => p.count > 0).sort((a, b) => b.cost - a.cost);
+    const out = { items, newBins: base.bins, cutBins: [], usedLength: 0, lb: 0, ruledOut: [], undecided: [], proven: true };
+    if (!items.length) return out;
+    const counts = items.map((p) => p.count), g = items.map((p) => p.cost).reduce(gcd);
+    const w = items.map((p) => p.cost / g), C = Math.floor(U / g), total = dot(w, counts);
+    const useful = offcuts.map((o) => ({ ...o, c: Math.floor(o.cap / g) })).filter((o) => o.c >= w[w.length - 1]);
+    const all = useful.flatMap((o) => Array(Math.min(o.count, sum(counts))).fill(o));
+    if (!all.length) { out.lb = base.strongLb; out.proven = base.proven; return out; }
+    out.lb = Math.max(0, Math.ceil((total - sum(all.map((o) => o.c))) / C));
+
+    // 1. Fewest new stock pieces.
+    const start = now(), searchEnd = start + (deadline - start) * 0.65;
+    let found = null, B = out.lb;
+    for (; B < base.bins.length; B++) {
+      const left = searchEnd - now();
+      const res = left > 0 ? fitsMixed(w, counts, C, all.map((o) => o.c), B, now() + left * 0.6, false) : { r: 'unknown' };
+      if (res.r === 'yes') { found = { bins: res.bins, set: all }; break; }
+      (res.r === 'no' ? out.ruledOut : out.undecided).push(B);
+    }
+    out.proven = !out.undecided.length;
+    // With no saving, the plan without offcuts stands and they all stay on the shelf.
+    if (!found) return out;
+
+    // 2. Least offcut length: drop offcuts one by one, then look for a better set.
+    const polishEnd = Math.min(deadline, now() + 700);
+    const lengthOf = (set) => sum(set.map((o) => o.len));
+    const attempt = (set) => {
+      if (total > B * C + sum(set.map((o) => o.c)) || now() > polishEnd) return false;
+      const res = fitsMixed(w, counts, C, set.map((o) => o.c), B, Math.min(polishEnd, now() + 120), true);
+      if (res.r === 'yes') found = { bins: res.bins, set };
+      return res.r === 'yes';
+    };
+    const caps = found.bins.filter((b) => sum(b.bin)).map((b) => b.cap);
+    const touched = all.filter((o) => { const i = caps.indexOf(o.c); if (i >= 0) caps.splice(i, 1); return i >= 0; });
+    if (touched.length < all.length) attempt(touched);
+    for (const o of [...found.set].sort((a, b) => b.len - a.len)) {
+      const i = found.set.indexOf(o);
+      if (i >= 0) attempt(found.set.filter((_, k) => k !== i));
+    }
+    const sets = [], pick = [], limit = lengthOf(found.set);
+    let steps = 0;
+    const walk = (i, len) => {
+      if (++steps > 1e5 || sets.length >= 3000 || len >= limit) return;
+      if (i === useful.length) { sets.push({ set: pick.slice(), len }); return; }
+      const before = pick.length;
+      for (let c = 0; c <= useful[i].count && len + c * useful[i].len < limit; c++) { if (c) pick.push(useful[i]); walk(i + 1, len + c * useful[i].len); }
+      pick.length = before;
+    };
+    walk(0, 0);
+    for (const o of sets.sort((a, b) => a.len - b.len)) if (now() > polishEnd || attempt(o.set)) break;
+
+    // Hand each filled bin back to a real offcut or to new stock.
+    const stockBins = [], cutBins = [], pool = found.set.slice();
+    for (const b of found.bins.sort((x, y) => sum(y.bin) - sum(x.bin))) {
+      const i = pool.findIndex((o) => o.c === b.cap);
+      if (i >= 0 && (b.cap !== C || cutBins.length < found.set.length)) { const [o] = pool.splice(i, 1); if (sum(b.bin)) cutBins.push({ len: o.len, bin: b.bin }); }
+      else if (sum(b.bin)) stockBins.push(b.bin);
+    }
+    // 3. One large leftover on the new stock.
+    const onStock = counts.map((_, i) => sum(stockBins.map((b) => b[i])));
+    out.newBins = concentrateWaste(w, onStock, C, stockBins, Math.min(deadline, now() + 500));
+    out.cutBins = cutBins;
+    out.usedLength = sum(cutBins.map((b) => b.len));
+    return out;
+  }
+
   /* Turn identical bins into one pattern with a run count. */
   function toPatterns(res, prefix, perRun, input) {
+    // Bins cut from an offcut carry its length as { len, bin }.
     const seen = new Map();
-    for (const bin of res.bins) {
-      const k = bin.join();
-      if (seen.has(k)) seen.get(k).runs++; else seen.set(k, { bin, runs: 1 });
+    for (const b of res.bins) {
+      const bin = b.bin || b, from = b.len || input.stock, k = from + ':' + bin.join();
+      if (seen.has(k)) seen.get(k).runs++; else seen.set(k, { bin, from, runs: 1 });
     }
-    return [...seen.values()].map(({ bin, runs }) => {
+    return [...seen.values()].map(({ bin, from, runs }) => {
       const cuts = [];
       bin.forEach((c, i) => { if (c) cuts.push({ len: res.items[i].len, count: c }); });
       const pieces = sum(cuts.map((c) => c.count));
       const length = sum(cuts.map((c) => c.len * c.count));
       const kerf = pieces * input.kerf;
-      return { cuts, pieces, length, kerf, used: length + kerf, waste: input.stock - length - kerf, runs, perRun, stockPieces: runs * perRun };
+      return { from, offcut: prefix === 'O', cuts, pieces, length, kerf, used: length + kerf, waste: from - length - kerf, runs, perRun, stockPieces: runs * perRun };
     }).sort((a, b) => a.waste - b.waste || b.runs - a.runs)
       .map((p, i) => ({ id: prefix + (i + 1), ...p }));
   }
 
   /* input: { stock, minWaste, kerf, group (1 = single mode), limit (ms),
-   *          pieces: [{ len, qty }] with distinct lengths } */
+   *          pieces: [{ len, qty }], offcuts: [{ len, qty }],
+   *          offcutWaste (minimum waste on an offcut) }, distinct lengths */
   function solve(input) {
     const start = now(), N = input.group, U = input.stock - input.minWaste;
     const item = (p, count) => ({ len: p.len, cost: p.len + input.kerf, count });
+    const offcuts = (input.offcuts || []).map((o) => ({ len: o.len, cap: o.len - input.offcutWaste, count: o.qty }));
+    const limit = input.limit * (offcuts.length ? 0.4 : 1); // leave time for the offcuts
     // One main item stands for N equal pieces, one on each of N stock pieces.
-    const main = pack(input.pieces.map((p) => item(p, Math.floor(p.qty / N))), U, start, input.limit * (N > 1 ? 0.8 : 1), true);
+    const main = pack(input.pieces.map((p) => item(p, Math.floor(p.qty / N))), U, start, limit * (N > 1 ? 0.8 : 1), true);
     // Remainders go on single stock pieces: FFD, replaced only if the search
     // finds a plan with strictly fewer stock pieces.
-    const rest = pack(input.pieces.map((p) => item(p, p.qty % N)), U, start, input.limit, false);
-    const patterns = [...toPatterns(main, 'P', N, input), ...toPatterns(rest, 'S', 1, input)];
+    const rest = pack(input.pieces.map((p) => item(p, p.qty % N)), U, start, limit, false);
     const info = (r) => ({ total: r.total, lb: r.lb, strongLb: r.strongLb, heuristic: r.heuristic, bins: r.bins.length, ruledOut: r.ruledOut, undecided: r.undecided, proven: r.proven });
-    return { patterns, usable: U, main: info(main), rest: info(rest), proven: main.proven && rest.proven, ms: now() - start };
+    const plan = { usable: U, main: info(main), rest: info(rest), proven: main.proven && rest.proven };
+    if (!offcuts.length) {
+      plan.patterns = [...toPatterns(main, 'P', N, input), ...toPatterns(rest, 'S', 1, input)];
+    } else {
+      const m = useOffcuts(input, offcuts, main, rest, U, item, start + input.limit);
+      plan.patterns = [
+        ...toPatterns(m.main, 'P', N, input),
+        ...toPatterns(m.rest, 'S', 1, input),
+        ...toPatterns(m.cuts, 'O', 1, input),
+      ];
+      plan.proven = m.proven;
+      plan.mixed = { without: main.bins.length * N + rest.bins.length, atLeast: m.atLeast };
+    }
+    plan.ms = now() - start;
+    return plan;
+  }
+
+  /* Offcuts are cut one at a time. In Single mode that is one mixed packing.
+   * In Paired mode the offcuts take some of the pieces, and whatever is left is
+   * planned as usual: whole groups on paired stock, remainders on single
+   * stock. So a pair is only ever split when one of its pieces goes to an offcut.
+   * Every way to fill the offcuts is tried, or the most promising ones when
+   * there are too many. */
+  function useOffcuts(input, offcuts, main, rest, U, item, deadline) {
+    const N = input.group, start = now(), span = deadline - start;
+    const pieces = input.pieces, cost = pieces.map((p) => p.len + input.kerf);
+    const everything = pieces.map((p) => item(p, p.qty));
+    const single = (until) => {
+      const s = packMixed(everything, U, offcuts, N === 1 ? main : pack(everything, U, now(), 400, false), until);
+      return { ...s, atLeast: s.proven ? s.newBins.length : s.undecided[0] ?? s.lb };
+    };
+    if (N === 1) { const s = single(deadline); return { main: { items: s.items, bins: s.newBins }, rest: { items: [], bins: [] }, cuts: { items: s.items, bins: s.cutBins }, proven: s.proven, atLeast: s.atLeast }; }
+
+    // Every set of pieces the offcuts can take, with the least offcut length for each.
+    let complete = true;
+    const fillEnd = start + span * 0.35;
+    const fillsOf = (cap) => {
+      const all = [], fill = pieces.map(() => 0);
+      const walk = (i, room) => {
+        if (all.length > 3000) { complete = false; return; }
+        if (i === pieces.length) { if (room < cap) all.push({ fill: fill.slice(), room }); return; }
+        for (let c = Math.min(pieces[i].qty, Math.floor(room / cost[i])); c >= 0; c--) { fill[i] = c; walk(i + 1, room - c * cost[i]); }
+        fill[i] = 0;
+      };
+      walk(0, cap);
+      return all.length > 3000 ? all.sort((a, b) => a.room - b.room).slice(0, 200) : all;
+    };
+    const leftover = (s) => sum(cost.map((c, i) => c * (pieces[i].qty - s.took[i])));
+    const bound = (s) => {
+      let whole = 0, odd = 0;
+      cost.forEach((c, i) => { const n = pieces[i].qty - s.took[i]; whole += c * Math.floor(n / N); odd += c * (n % N); });
+      return N * Math.ceil(whole / U) + Math.ceil(odd / U);
+    };
+    const none = pieces.map(() => 0);
+    let states = new Map([[none.join(), { took: none, len: 0, last: null }]]);
+    search: for (const o of [...offcuts].sort((a, b) => b.len - a.len)) {
+      const fills = fillsOf(o.cap);
+      let edge = [...states.values()];
+      for (let copy = 0; copy < o.count && fills.length && edge.length; copy++) {
+        const next = new Map();
+        for (const s of edge) {
+          if (now() > fillEnd) { complete = false; break; }
+          for (const { fill } of fills) {
+            const took = s.took.map((t, i) => t + fill[i]);
+            if (took.some((t, i) => t > pieces[i].qty)) continue;
+            const k = took.join(), len = s.len + o.len;
+            if ((states.get(k)?.len ?? Infinity) <= len || (next.get(k)?.len ?? Infinity) <= len) continue;
+            next.set(k, { took, len, last: { from: o.len, fill, last: s.last } });
+          }
+        }
+        for (const [k, s] of next) states.set(k, s);
+        edge = [...next.values()];
+        if (states.size > 20000) {
+          // Too many to keep: go on with those needing least stock and those that fill offcuts best.
+          complete = false;
+          const list = [...states.entries()].map(([k, s]) => ({ k, s, b: bound(s), l: leftover(s) }));
+          const keep = new Map();
+          for (const x of [...list.sort((a, b) => a.b - b.b || a.s.len - b.s.len).slice(0, 100), ...list.sort((a, b) => a.l - b.l).slice(0, 100)]) keep.set(x.k, x.s);
+          states = keep;
+          edge = edge.filter((s) => keep.has(s.took.join()));
+        }
+        if (now() > fillEnd) { complete = false; break search; }
+      }
+    }
+
+    // On big jobs, also fill the offcuts one after another, balancing a full
+    // offcut against the pieces it would leave without a partner.
+    if (!complete) for (const weight of [0, 0.1, 0.3, 1]) {
+      let s = { took: none, len: 0, last: null };
+      for (const o of offcuts.flatMap((o) => Array(o.count).fill(o)).sort((a, b) => b.len - a.len)) {
+        if (now() > start + span * 0.5) break;
+        const left = s.took.map((t, i) => pieces[i].qty - t), fill = none.slice();
+        // Pieces that are already without a partner come first, then the longest.
+        const order = left.map((_, i) => i).filter((i) => left[i]).sort((a, b) => (left[b] % N > 0) - (left[a] % N > 0) || cost[b] - cost[a]);
+        let pick = null, score = Infinity, steps = 0;
+        const walk = (j, room, odd) => {
+          if (++steps > 4000) return;
+          if (room < o.cap && room + weight * odd < score) { score = room + weight * odd; pick = fill.slice(); }
+          for (let k = j; k < order.length; k++) {
+            const i = order[k];
+            if (fill[i] >= left[i] || cost[i] > room) continue;
+            const n = left[i] - fill[i];
+            fill[i]++;
+            walk(k, room - cost[i], odd + cost[i] * (((n - 1) % N) - (n % N)));
+            fill[i]--;
+          }
+        };
+        walk(0, o.cap, 0);
+        if (!pick) continue;
+        s = { took: s.took.map((t, i) => t + pick[i]), len: s.len + o.len, last: { from: o.len, fill: pick, last: s.last } };
+        const k = s.took.join();
+        if (!((states.get(k)?.len ?? Infinity) <= s.len)) states.set(k, s);
+      }
+    }
+
+    // Plan the rest of the pieces for each, most promising first.
+    const cache = new Map();
+    const packed = (counts, ms) => {
+      const k = counts.join();
+      if (!cache.has(k)) cache.set(k, pack(pieces.map((p, i) => item(p, counts[i])), U, now(), ms, false));
+      return cache.get(k);
+    };
+    let best = { main, rest, last: null, len: 0, stock: main.bins.length * N + rest.bins.length }, settled = main.proven && rest.proven;
+    const list = [...states.values()].filter((s) => s.last).map((s) => ({ ...s, b: bound(s) })).sort((a, b) => a.b - b.b || a.len - b.len);
+    const planEnd = start + span * 0.75;
+    for (const s of list) {
+      if (s.b > best.stock || (s.b === best.stock && s.len >= best.len)) continue;
+      if (now() > planEnd) { complete = false; break; }
+      const left = s.took.map((t, i) => pieces[i].qty - t);
+      // With too many to try them all, give the best ones time to be planned well.
+      const ms = complete ? 80 : Math.max(80, (planEnd - now()) / 5);
+      const m = packed(left.map((n) => Math.floor(n / N)), ms), r = packed(left.map((n) => n % N), ms);
+      if (!m.proven || !r.proven) settled = false;
+      const stock = m.bins.length * N + r.bins.length;
+      if (stock < best.stock || (stock === best.stock && s.len < best.len)) best = { main: m, rest: r, last: s.last, len: s.len, stock };
+    }
+    if (best.last) {
+      const tidy = pack(best.main.items, U, now(), 400, true); // gather the waste into one leftover
+      if (tidy.bins.length <= best.main.bins.length) best.main = tidy;
+    }
+    const cuts = [];
+    for (let c = best.last; c; c = c.last) cuts.push({ len: c.from, bin: c.fill });
+    const out = { main: best.main, rest: best.rest, cuts: { items: everything, bins: cuts }, proven: complete && settled, atLeast: best.stock };
+    // Any paired plan is also a single plan, so the single minimum is a lower bound here.
+    if (!out.proven) { out.atLeast = Math.min(best.stock, single(Math.max(deadline, now() + 300)).atLeast); out.proven = out.atLeast === best.stock; }
+    return out;
   }
 
   /* Independent check, recomputed from the cut lists alone.
    * Returns a list of problems; an empty list means the plan is right. */
   function verify(input, plan) {
-    const errors = [], cut = new Map();
+    const errors = [], cut = new Map(), taken = new Map();
     for (const p of plan.patterns) {
       let used = 0;
       for (const c of p.cuts) {
@@ -700,8 +956,11 @@ function solverModule() {
         used += c.count * (c.len + input.kerf);
         cut.set(c.len, (cut.get(c.len) || 0) + c.count * p.stockPieces);
       }
-      if (input.stock - used < input.minWaste) errors.push(p.id + ' leaves less than the minimum waste');
-      if (used !== p.used || input.stock - used !== p.waste) errors.push(p.id + ' has inconsistent totals');
+      if (p.offcut) {
+        taken.set(p.from, (taken.get(p.from) || 0) + p.stockPieces);
+        if (p.from - used < input.offcutWaste) errors.push(p.id + ' leaves less than the minimum waste');
+      } else if (p.from !== input.stock || input.stock - used < input.minWaste) errors.push(p.id + ' leaves less than the minimum waste');
+      if (used !== p.used || p.from - used !== p.waste) errors.push(p.id + ' has inconsistent totals');
       if (p.stockPieces !== p.runs * p.perRun) errors.push(p.id + ' has an inconsistent stock count');
     }
     for (const p of input.pieces) {
@@ -709,15 +968,17 @@ function solverModule() {
       if (got !== p.qty) errors.push('a length needs ' + p.qty + ' pieces but the plan cuts ' + got);
       cut.delete(p.len);
     }
+    for (const [len, n] of taken) if (n > ((input.offcuts || []).find((o) => o.len === len)?.qty || 0)) errors.push('the plan uses more offcuts than there are');
     if (cut.size) errors.push('the plan cuts a length that was not requested');
     return errors;
   }
 
-  const stockCount = (plan) => sum(plan.patterns.map((p) => p.stockPieces));
+  // New stock only: offcuts are counted separately.
+  const stockCount = (plan) => sum(plan.patterns.map((p) => (p.offcut ? 0 : p.stockPieces)));
 
   /* Known examples. Returns rows for console.table. */
   function selfTest() {
-    const make = (o, list) => ({ stock: 5600, minWaste: 50, kerf: 0, group: 1, limit: 2000, ...o, pieces: Object.entries(list).map(([l, q]) => ({ len: +l, qty: q })) });
+    const make = (o, list) => ({ stock: 5600, minWaste: 50, offcutWaste: 10, kerf: 0, group: 1, limit: 2000, ...o, pieces: Object.entries(list).map(([l, q]) => ({ len: +l, qty: q })) });
     const cases = [
       ['Paired example: 8 patterns x 2', make({ group: 2 }, { 1846: 14, 1800: 12, 900: 6, 636: 2, 766: 2, 2746: 4, 1546: 2, 1200: 6 }), 16],
       ['Single piece', make({}, { 1200: 1 }), 1],
@@ -726,6 +987,11 @@ function solverModule() {
       ['Groups of 3 with remainders', make({ group: 3 }, { 2700: 7, 900: 2 }), 4],
       ['Kerf stops a perfect fit', make({ kerf: 3 }, { 1850: 3 }), 2],
       ['FFD needs 3, optimum is 2', make({ stock: 10, minWaste: 0 }, { 4: 2, 3: 4 }), 2],
+      ['Offcut with exactly the kerf and waste to spare', make({ kerf: 3, offcuts: [{ len: 1213, qty: 1 }] }, { 5000: 2, 1200: 1 }), 2],
+      ['Offcut 1 short of that is not used', make({ kerf: 3, offcuts: [{ len: 1212, qty: 1 }] }, { 5000: 2, 1200: 1 }), 3],
+      ['Offcut that saves nothing is left', make({ offcuts: [{ len: 1500, qty: 1 }] }, { 1000: 2 }), 1],
+      ['Paired run moved to offcuts', make({ group: 2, offcuts: [{ len: 2000, qty: 2 }] }, { 2700: 4, 1900: 2 }), 2],
+      ['Useless offcut leaves pairs whole', make({ group: 2, offcuts: [{ len: 900, qty: 1 }] }, { 1000: 2 }), 2],
       ['500 equal long pieces', make({}, { 3000: 500 }), 500],
     ];
     return cases.map(([test, input, expected]) => {
@@ -747,7 +1013,7 @@ function solverModule() {
 const Solver = solverModule();
 const TICK = 100, HINT = 'a whole number';
 const TIME_LIMIT = 5000; // longest search, in ms; most jobs finish far sooner
-const MAX_PIECES = 10000, MAX_LENGTH = 1e6 * TICK; // 1 km
+const MAX_PIECES = 10000, MAX_OFFCUTS = 500, OFFCUT_WASTE = 10 * TICK, MAX_LENGTH = 1e6 * TICK; // 1 km
 const STORE_KEY = 'cutting-plan-v1';
 const EXAMPLE = [[1846, 14], [1800, 12], [900, 6], [636, 2], [766, 2], [2746, 4], [1546, 2], [1200, 6]];
 
@@ -778,7 +1044,7 @@ let result = null;      // { input, plan, key, date }
 let showErrors = false; // stay quiet until the first Calculate
 const blankRow = () => ({ len: { t: null, s: '' }, qty: '1' });
 function defaults() {
-  state = { job: '', stock: mmField(5600), waste: mmField(50), kerf: mmField(0), mode: 'paired', group: '2', rows: [blankRow()] };
+  state = { job: '', stock: mmField(5600), waste: mmField(50), kerf: mmField(0), mode: 'paired', group: '2', rows: [blankRow()], offcuts: [] };
 }
 const isBlank = (r) => !r.len.s.trim() && ['', '1'].includes(r.qty.trim());
 
@@ -791,10 +1057,11 @@ function load() {
       if (d.unit && Number.isSafeInteger(f.t)) return mmField(f.t / 1e5); // saved by the first version
       const s = String(f.s ?? ''); return { s, t: parseLength(s, decimals) };
     };
+    const row = (r) => ({ len: field(r.len), qty: String(r.qty ?? '') });
     const next = {
       job: String(d.job ?? ''), stock: field(d.stock), waste: field(d.waste), kerf: field(d.kerf, 2),
       group: String(d.group), mode: d.mode === 'single' ? 'single' : 'paired',
-      rows: d.rows.map((r) => ({ len: field(r.len), qty: String(r.qty ?? '') })),
+      rows: d.rows.map(row), offcuts: (d.offcuts || []).map(row),
     };
     if (!next.rows.length) next.rows.push(blankRow());
     state = next;
@@ -804,8 +1071,8 @@ function load() {
 /* ---------- Share link ---------- */
 function shareUrl() {
   const mm = (f) => String((f.t ?? 0) / TICK);
-  const p = state.rows.filter((r) => r.len.t && parseCount(r.qty)).map((r) => mm(r.len) + '*' + parseCount(r.qty)).join(';');
-  const q = new URLSearchParams({ j: state.job, s: mm(state.stock), w: mm(state.waste), k: mm(state.kerf), m: state.mode, g: state.group, p });
+  const list = (rows) => rows.filter((r) => r.len.t && parseCount(r.qty)).map((r) => mm(r.len) + '*' + parseCount(r.qty)).join(';');
+  const q = new URLSearchParams({ j: state.job, s: mm(state.stock), w: mm(state.waste), k: mm(state.kerf), m: state.mode, g: state.group, p: list(state.rows), o: list(state.offcuts) });
   return location.href.split('#')[0] + '#' + q;
 }
 function loadHash() {
@@ -814,11 +1081,13 @@ function loadHash() {
   const mm = (v) => { const n = parseFloat(v); return mmField(Number.isFinite(n) && n >= 0 ? n : 0); };
   defaults();
   Object.assign(state, { job: (q.get('j') || '').slice(0, 80), stock: mm(q.get('s')), waste: mm(q.get('w')), kerf: mm(q.get('k')), mode: q.get('m') === 'single' ? 'single' : 'paired', group: q.get('g') || '2' });
-  const rows = q.get('p').split(';').filter(Boolean).slice(0, 2000).map((part) => {
+  const list = (text) => (text || '').split(';').filter(Boolean).slice(0, 2000).map((part) => {
     const [l, n] = part.split('*');
     return { len: mm(l), qty: String(n || '') };
   });
-  state.rows = rows.length ? rows : [blankRow()];
+  state.rows = list(q.get('p'));
+  if (!state.rows.length) state.rows.push(blankRow());
+  state.offcuts = list(q.get('o'));
   // Drop the hash so a later reload shows the user's own edits, not the link.
   try { history.replaceState(null, '', location.href.split('#')[0]); } catch { /* not allowed here */ }
   return true;
@@ -826,7 +1095,7 @@ function loadHash() {
 
 /* ---------- Validation ---------- */
 function validate() {
-  const errors = { settings: [], fields: new Set(), rows: new Map(), general: '' };
+  const errors = { settings: [], fields: new Set(), rows: new Map(), offcuts: new Map(), general: '' };
   const bad = (id, msg) => { errors.settings.push(msg); errors.fields.add(id); };
   const { stock, waste, kerf } = state;
   if (stock.t === null || stock.t <= 0 || stock.t > MAX_LENGTH) bad('stock', `Stock length must be ${HINT} above zero.`);
@@ -836,57 +1105,67 @@ function validate() {
   const group = parseCount(state.group);
   if (state.mode === 'paired' && (!group || group < 2 || group > 20)) bad('group', 'Stock pieces cut together must be from 2 to 20.');
 
-  const usable = stock.t - waste.t, merged = new Map();
-  let total = 0, filled = 0;
-  state.rows.forEach((r, i) => {
-    if (isBlank(r)) return;
-    filled++;
-    const msgs = [], fail = (field, msg) => { msgs.push({ field, msg }); };
-    const qty = parseCount(String(r.qty));
-    if (!r.len.s.trim()) fail('len', 'Enter a length.');
-    else if (r.len.t === null) fail('len', `Length must be ${HINT} above zero.`);
-    else if (r.len.t <= 0) fail('len', 'Length must be above zero.');
-    else if (!errors.settings.length && r.len.t + kerf.t > usable) {
-      fail('len', `Too long: ${fmt(r.len.t)} mm${kerf.t ? ` plus ${fmt(kerf.t)} mm kerf` : ''} is more than the usable ${fmt(usable)} mm. Use longer stock, or split it and join the parts.`);
-    }
-    if (!String(r.qty).trim()) fail('qty', 'Enter a quantity.');
-    else if (!qty) fail('qty', 'Quantity must be a whole number above zero.');
-    if (msgs.length) { errors.rows.set(i, msgs); return; }
-    total += qty;
-    const m = merged.get(r.len.t) || { len: r.len.t, qty: 0 };
-    m.qty += qty;
-    merged.set(r.len.t, m);
-  });
+  const usable = stock.t - waste.t;
+  /* Check one list and merge equal lengths. Blank rows are ignored. */
+  const read = (list, isPiece) => {
+    const merged = new Map();
+    let total = 0, filled = 0;
+    state[list].forEach((r, i) => {
+      if (isBlank(r)) return;
+      filled++;
+      const msgs = [], fail = (field, msg) => { msgs.push({ field, msg }); };
+      const qty = parseCount(String(r.qty));
+      if (!r.len.s.trim()) fail('len', 'Enter a length.');
+      else if (r.len.t === null) fail('len', `Length must be ${HINT} above zero.`);
+      else if (r.len.t <= 0) fail('len', 'Length must be above zero.');
+      else if (r.len.t > MAX_LENGTH) fail('len', 'Length is too large.');
+      else if (isPiece && !errors.settings.length && r.len.t + kerf.t > usable) {
+        fail('len', `Too long: ${fmt(r.len.t)} mm${kerf.t ? ` plus ${fmt(kerf.t)} mm kerf` : ''} is more than the usable ${fmt(usable)} mm. Use longer stock, or split it and join the parts.`);
+      }
+      if (!String(r.qty).trim()) fail('qty', 'Enter a quantity.');
+      else if (!qty) fail('qty', 'Quantity must be a whole number above zero.');
+      if (msgs.length) { errors[list].set(i, msgs); return; }
+      total += qty;
+      const m = merged.get(r.len.t) || { len: r.len.t, qty: 0 };
+      m.qty += qty;
+      merged.set(r.len.t, m);
+    });
+    return { items: [...merged.values()].sort((a, b) => b.len - a.len), total, filled };
+  };
+  const { items: pieces, total, filled } = read('rows', true);
+  const { items: offcuts, total: offcutTotal } = read('offcuts', false);
   if (!filled) errors.general = 'Add at least one piece to cut.';
   else if (total > MAX_PIECES) errors.general = `That is ${plural(total, 'piece')}. The limit is ${MAX_PIECES.toLocaleString('en')} per plan, so split the job into parts.`;
-  const ok = !errors.settings.length && !errors.rows.size && !errors.general;
-  const pieces = [...merged.values()].sort((a, b) => b.len - a.len);
+  else if (offcutTotal > MAX_OFFCUTS) errors.general = `That is ${plural(offcutTotal, 'offcut')}. The limit is ${MAX_OFFCUTS} per plan.`;
+  const ok = !errors.settings.length && !errors.rows.size && !errors.offcuts.size && !errors.general;
   return {
-    ok, errors, total, distinct: pieces.length, valid: filled - errors.rows.size,
-    input: ok && { stock: stock.t, minWaste: waste.t, kerf: kerf.t, group: state.mode === 'paired' ? group : 1, limit: TIME_LIMIT, pieces },
+    ok, errors, total, offcutTotal, distinct: pieces.length, valid: filled - errors.rows.size,
+    input: ok && { stock: stock.t, minWaste: waste.t, kerf: kerf.t, group: state.mode === 'paired' ? group : 1, limit: TIME_LIMIT, pieces, offcuts, offcutWaste: OFFCUT_WASTE },
   };
 }
 const inputKey = (v) => JSON.stringify(v.input);
 
 /* ---------- Drawing the inputs ---------- */
-function drawRows() {
-  $('rows').innerHTML = state.rows.map((r, i) => `
-    <div class="row" data-i="${i}" role="group" aria-label="Piece ${i + 1}">
-      <input data-f="len" inputmode="numeric" autocomplete="off" aria-label="Length, piece ${i + 1}" aria-describedby="row-err-${i}" value="${esc(r.len.s)}">
+const LISTS = { rows: 'piece', offcuts: 'offcut' }; // state key and element id -> what a row is
+function drawRows(list = 'rows') {
+  const noun = LISTS[list];
+  $(list).innerHTML = state[list].map((r, i) => `
+    <div class="row" data-i="${i}" role="group" aria-label="${noun} ${i + 1}">
+      <input data-f="len" inputmode="numeric" autocomplete="off" aria-label="Length, ${noun} ${i + 1}" aria-describedby="${list}-err-${i}" value="${esc(r.len.s)}">
       <div class="stepper">
-        <button type="button" data-step="-1" aria-label="One fewer, piece ${i + 1}"${+r.qty > 1 ? '' : ' disabled'}>−</button>
-        <input data-f="qty" inputmode="numeric" autocomplete="off" aria-label="Quantity, piece ${i + 1}" aria-describedby="row-err-${i}" value="${esc(r.qty)}">
-        <button type="button" data-step="1" aria-label="One more, piece ${i + 1}">+</button>
+        <button type="button" data-step="-1" aria-label="One fewer, ${noun} ${i + 1}"${+r.qty > 1 ? '' : ' disabled'}>−</button>
+        <input data-f="qty" inputmode="numeric" autocomplete="off" aria-label="Quantity, ${noun} ${i + 1}" aria-describedby="${list}-err-${i}" value="${esc(r.qty)}">
+        <button type="button" data-step="1" aria-label="One more, ${noun} ${i + 1}">+</button>
       </div>
-      <button type="button" class="icon-btn" data-del aria-label="Delete piece ${i + 1}"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l10 10M14 4L4 14"/></svg></button>
-      <p class="err" id="row-err-${i}"></p>
+      <button type="button" class="icon-btn" data-del aria-label="Delete ${noun} ${i + 1}"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l10 10M14 4L4 14"/></svg></button>
+      <p class="err" id="${list}-err-${i}"></p>
     </div>`).join('');
 }
 function drawInputs() {
   for (const id of ['stock', 'waste', 'kerf']) $(id).value = state[id].s;
   $('job').value = state.job; $('group').value = state.group;
   for (const el of document.querySelectorAll('[name=mode]')) el.checked = state[el.name] === el.value;
-  drawRows();
+  drawRows('rows'); drawRows('offcuts');
   refresh();
 }
 /* Everything that depends on the inputs but must not disturb typing. */
@@ -899,10 +1178,13 @@ function refresh() {
   $('merge').hidden = !(v.valid > v.distinct);
   $('settings-err').textContent = showErrors ? e.settings.join(' ') : '';
   for (const id of ['stock', 'waste', 'kerf', 'group']) $(id).setAttribute('aria-invalid', showErrors && e.fields.has(id));
-  document.querySelectorAll('.row').forEach((row) => {
-    const msgs = (showErrors && e.rows.get(+row.dataset.i)) || [];
+  $('offcuts-sum').textContent = v.offcutTotal ? plural(v.offcutTotal, 'offcut') : '';
+  $('offcuts-help').hidden = state.offcuts.length > 0;
+  $('offcuts-head').hidden = !state.offcuts.length;
+  for (const list of Object.keys(LISTS)) $(list).querySelectorAll('.row').forEach((row) => {
+    const msgs = (showErrors && e[list].get(+row.dataset.i)) || [];
     row.querySelector('.err').textContent = msgs.map((m) => m.msg).join(' ');
-    row.querySelector('[data-step="-1"]').disabled = !(parseCount(state.rows[row.dataset.i].qty) > 1);
+    row.querySelector('[data-step="-1"]').disabled = !(parseCount(state[list][row.dataset.i].qty) > 1);
     for (const f of ['len', 'qty']) row.querySelector(`[data-f=${f}]`).setAttribute('aria-invalid', msgs.some((m) => m.field === f));
   });
   // The job name is only a title, so it updates the report without a new plan.
@@ -918,33 +1200,35 @@ for (const id of ['stock', 'waste', 'kerf']) $(id).addEventListener('input', (e)
 });
 for (const id of ['job', 'group']) $(id).addEventListener('input', (e) => { state[id] = e.target.value; refresh(); });
 for (const el of document.querySelectorAll('[name=mode]')) el.addEventListener('change', () => { state.mode = el.value; refresh(); });
-$('rows').addEventListener('input', (e) => {
-  const row = state.rows[e.target.closest('.row').dataset.i], f = e.target.dataset.f;
-  if (f === 'len') row.len = { s: e.target.value, t: parseLength(e.target.value) };
-  else row[f] = e.target.value;
-  refresh();
-});
-$('rows').addEventListener('click', (e) => {
-  const step = e.target.closest('[data-step]');
-  if (step) {
-    const el = step.closest('.row'), row = state.rows[el.dataset.i];
-    row.qty = String(Math.max(1, (parseCount(row.qty) || 0) + +step.dataset.step));
-    el.querySelector('[data-f=qty]').value = row.qty;
-    return refresh();
-  }
-  if (!e.target.closest('[data-del]')) return;
-  const i = +e.target.closest('.row').dataset.i;
-  state.rows.splice(i, 1);
-  if (!state.rows.length) state.rows.push(blankRow());
-  drawRows(); refresh();
-  focusCell(Math.min(i, state.rows.length - 1), 'len');
-});
-$('rows').addEventListener('keydown', (e) => { // Enter moves down the list, adding a row at the end
-  if (e.key !== 'Enter' || e.target.tagName !== 'INPUT') return;
-  e.preventDefault();
-  const i = +e.target.closest('.row').dataset.i;
-  if (i === state.rows.length - 1) addRow(); else focusCell(i + 1, 'len');
-});
+for (const list of Object.keys(LISTS)) {
+  $(list).addEventListener('input', (e) => {
+    const row = state[list][e.target.closest('.row').dataset.i], f = e.target.dataset.f;
+    if (f === 'len') row.len = { s: e.target.value, t: parseLength(e.target.value) };
+    else row[f] = e.target.value;
+    refresh();
+  });
+  $(list).addEventListener('click', (e) => {
+    const step = e.target.closest('[data-step]');
+    if (step) {
+      const el = step.closest('.row'), row = state[list][el.dataset.i];
+      row.qty = String(Math.max(1, (parseCount(row.qty) || 0) + +step.dataset.step));
+      el.querySelector('[data-f=qty]').value = row.qty;
+      return refresh();
+    }
+    if (!e.target.closest('[data-del]')) return;
+    const i = +e.target.closest('.row').dataset.i;
+    state[list].splice(i, 1);
+    if (list === 'rows' && !state.rows.length) state.rows.push(blankRow());
+    drawRows(list); refresh();
+    if (state[list].length) focusCell(Math.min(i, state[list].length - 1), 'len', list); else $('add-offcut').focus();
+  });
+  $(list).addEventListener('keydown', (e) => { // Enter moves down the list, adding a row at the end
+    if (e.key !== 'Enter' || e.target.tagName !== 'INPUT') return;
+    e.preventDefault();
+    const i = +e.target.closest('.row').dataset.i;
+    if (i === state[list].length - 1) addRow(list); else focusCell(i + 1, 'len', list);
+  });
+}
 $('rows').addEventListener('paste', (e) => { // pasting a list or spreadsheet cells into any row
   const text = e.clipboardData.getData('text');
   if (!/[\n\t]/.test(text.trim())) return;
@@ -952,9 +1236,10 @@ $('rows').addEventListener('paste', (e) => { // pasting a list or spreadsheet ce
   if (addBulk(text)) return;
   $('bulk').open = true; $('bulk-text').value = text; $('bulk-add').click();
 });
-const focusCell = (i, f) => document.querySelector(`.row[data-i="${i}"] [data-f=${f}]`)?.focus();
-function addRow() { state.rows.push(blankRow()); drawRows(); refresh(); focusCell(state.rows.length - 1, 'len'); }
-$('add').addEventListener('click', addRow);
+const focusCell = (i, f, list = 'rows') => $(list).querySelector(`.row[data-i="${i}"] [data-f=${f}]`)?.focus();
+function addRow(list) { state[list].push(blankRow()); drawRows(list); refresh(); focusCell(state[list].length - 1, 'len', list); }
+$('add').addEventListener('click', () => addRow('rows'));
+$('add-offcut').addEventListener('click', () => addRow('offcuts'));
 
 /* "2100 x 10", "2100,10", "2100<tab>10". Any text after the quantity is ignored. */
 function parseBulk(text) {
@@ -1072,8 +1357,9 @@ function reportInvalid(v) {
   const e = v.errors;
   if (e.settings.length) { $('settings').open = true; $([...e.fields][0]).focus(); }
   else if (e.rows.size) { const [i, msgs] = [...e.rows][0]; focusCell(i, msgs[0].field); }
+  else if (e.offcuts.size) { const [i, msgs] = [...e.offcuts][0]; focusCell(i, msgs[0].field, 'offcuts'); }
   else focusCell(0, 'len');
-  const n = e.rows.size, msg = e.general || (e.settings.length ? 'Fix the settings marked in red.' : `Fix ${plural(n, 'row')} marked in red.`);
+  const n = e.rows.size + e.offcuts.size, msg = e.general || (e.settings.length ? 'Fix the settings marked in red.' : `Fix ${plural(n, 'row')} marked in red.`);
   toast(msg);
   $('live').textContent = msg + ' ' + e.settings.join(' ');
 }
@@ -1132,16 +1418,23 @@ $('results').addEventListener('change', (e) => {
 /* All derived figures in one place, shared by screen, text and CSV. */
 function figures(r = result) {
   const { input, plan } = r, N = input.group, f = fmt, F = fmtBig;
-  const stock = Solver.stockCount(plan), material = stock * input.stock;
+  const stock = Solver.stockCount(plan);
+  const cutOff = plan.patterns.filter((p) => p.offcut); // patterns cut from offcuts
+  const offcutsUsed = cutOff.reduce((s, p) => s + p.stockPieces, 0), offcutLength = cutOff.reduce((s, p) => s + p.from * p.stockPieces, 0);
+  const unused = input.offcuts.map((o) => ({ len: o.len, qty: o.qty - cutOff.filter((p) => p.from === o.len).reduce((s, p) => s + p.stockPieces, 0) })).filter((o) => o.qty);
+  const material = stock * input.stock + offcutLength;
   const required = input.pieces.reduce((s, p) => s + p.len * p.qty, 0);
   const pieceCount = input.pieces.reduce((s, p) => s + p.qty, 0);
   const cut = new Map();
   for (const p of plan.patterns) for (const c of p.cuts) cut.set(c.len, (cut.get(c.len) || 0) + c.count * p.stockPieces);
+  // Counted from the plan, as offcuts can take pieces out of their pairs.
+  const grouped = new Map();
+  for (const p of plan.patterns) if (p.perRun > 1) for (const c of p.cuts) grouped.set(c.len, (grouped.get(c.len) || 0) + c.count * p.runs);
   const formula = (p) => p.cuts.map((c) => (c.count > 1 ? `${c.count} × ` : '') + f(c.len)).join(' + ');
   const sequence = (p) => p.cuts.flatMap((c) => Array(c.count).fill(f(c.len)));
   const total = (key) => plan.patterns.reduce((s, p) => s + p[key] * p.stockPieces, 0);
   return {
-    ...r, N, f, F, stock, material, required, pieceCount, cut, formula, sequence,
+    ...r, N, f, F, stock, offcutsUsed, offcutLength, unused, grouped, material, required, pieceCount, cut, formula, sequence,
     waste: material - required, kerfTotal: total('kerf'), usedTotal: total('used'), offcutTotal: total('waste'),
     yield: (100 * required / material).toFixed(1) + '%',
     runs: plan.patterns.reduce((s, p) => s + p.runs, 0),
@@ -1149,7 +1442,10 @@ function figures(r = result) {
     status: plan.proven ? 'Proven optimal' : 'Best found (optimality not proven)',
     groupName: N === 2 ? 'Pairs' : `Groups of ${N}`,
     usedSum: (p) => `${sequence(p).join(' + ')}${p.kerf ? ` + ${f(p.kerf)} kerf` : ''}${p.pieces > 1 || p.kerf ? ` = ${f(p.used)}` : ''} mm`,
-    repeat: (p) => (p.stockPieces === 1 ? 'Cut on 1 stock piece'
+    unusedText: unused.map((o) => (o.qty > 1 ? `${o.qty} × ` : '') + f(o.len)).join(', '),
+    source: (p) => (p.offcut ? `Offcut ${f(p.from)}` : `New ${f(p.from)}`),
+    repeat: (p) => (p.offcut ? `Cut from ${p.stockPieces === 1 ? `1 offcut of ${f(p.from)} mm` : `${p.stockPieces} offcuts of ${f(p.from)} mm`}`
+      : p.stockPieces === 1 ? 'Cut on 1 stock piece'
       : p.perRun > 1 ? `Repeated on ${p.stockPieces} stock pieces (${plural(p.runs, 'run')} of ${p.perRun})` : `Repeated on ${p.stockPieces} stock pieces`),
   };
 }
@@ -1168,9 +1464,17 @@ function proofLines(x, info, isMain) {
   return lines;
 }
 function proofs(x) {
+  const m = x.plan.mixed;
+  if (m) {
+    const lines = [`Without offcuts: ${plural(m.without, 'new stock piece')}. With them: ${x.stock}.`];
+    if (!x.offcutsUsed) lines.push(x.plan.proven ? 'Using the offcuts would not save any new stock, so they are left for later.' : 'The search found no way for the offcuts to save new stock, so they are left for later.');
+    if (x.plan.proven) lines.push('No plan can use fewer new stock pieces. Proven optimal.');
+    else lines.push(`At least ${plural(m.atLeast, 'new stock piece')} would be needed whatever the plan. Best found, optimality not proven.`);
+    return [['New stock and offcuts', lines]];
+  }
   const out = [];
   if (x.plan.main.bins) out.push([x.N > 1 ? `Main patterns, cut ${x.N} at a time` : 'All pieces', proofLines(x, x.plan.main, true)]);
-  if (x.plan.rest.bins) out.push(['Leftover pieces, cut singly', proofLines(x, x.plan.rest, false)]);
+  if (x.plan.rest.bins) out.push(['Remaining pieces, cut singly', proofLines(x, x.plan.rest, false)]);
   return out;
 }
 
@@ -1179,17 +1483,18 @@ function drawResult(scroll = true) {
   const index = new Map(input.pieces.map((p, i) => [p.len, i]));
   const tick = '<span class="ok" aria-hidden="true">✓</span>';
 
+  const longest = Math.max(...plan.patterns.map((p) => p.from)), many = input.offcuts.length > 0;
   const bar = (p) => {
-    const pct = (t) => (100 * t / input.stock).toFixed(4) + '%';
+    const pct = (t) => (100 * t / p.from).toFixed(4) + '%';
     const kerf = input.kerf ? `<span class="kerf" style="width:${pct(input.kerf)}"></span>` : '';
     const segs = p.cuts.flatMap((c) => Array(c.count).fill(
       `<span class="seg ${fillClass(index.get(c.len))}" style="width:${pct(c.len)}" title="${f(c.len)} mm"><span class="tag full">${f(c.len)}</span><span class="tag key">${letter(index.get(c.len))}</span></span>${kerf}`)).join('');
-    return `<div class="bar${p.pieces > 40 ? ' dense' : ''}" role="img" aria-label="${esc(`${x.formula(p)}, offcut ${f(p.waste)} mm`)}">${segs}<span class="off" title="Offcut ${f(p.waste)} mm"></span></div>`;
+    return `<div class="bar${p.pieces > 40 ? ' dense' : ''}" style="width:${(100 * p.from / longest).toFixed(2)}%" role="img" aria-label="${esc(`${x.formula(p)}, ${f(p.waste)} mm left over`)}">${segs}<span class="off" title="${f(p.waste)} mm left over"></span></div>`;
   };
 
   $('results').innerHTML = `
     <div class="print-only print-head"><h1 id="job-title"></h1>
-      <p>${esc(x.date.toLocaleDateString(undefined, { dateStyle: 'long' }))}. Stock length ${f(input.stock)} mm. Minimum waste ${f(input.minWaste)} mm. Mode: ${x.modeText}.${input.kerf ? ` Kerf ${f(input.kerf)} mm.` : ''}</p></div>
+      <p>${esc(x.date.toLocaleDateString(undefined, { dateStyle: 'long' }))}. Stock length ${f(input.stock)} mm. Minimum waste ${f(input.minWaste)} mm${input.offcuts.length ? ` (${f(input.offcutWaste)} mm on offcuts)` : ''}. Mode: ${x.modeText}.${input.kerf ? ` Kerf ${f(input.kerf)} mm.` : ''}</p></div>
     <div class="note warn flex no-print" id="stale" hidden><span>The inputs have changed since this plan was made.</span><button type="button" class="btn" data-act="recalc">Recalculate</button></div>
 
     <div class="seg-ctl no-print" id="view" role="radiogroup" aria-label="Plan to show"></div>
@@ -1197,7 +1502,7 @@ function drawResult(scroll = true) {
     <section class="card">
       <div class="head"><h2>Summary</h2><span class="badge ${plan.proven ? 'good' : 'warn'}">${x.status}</span></div>
       <div class="stats">
-        <div class="stat hero"><b>${x.stock.toLocaleString('en')}</b><span>stock ${x.stock === 1 ? 'piece' : 'pieces'} of ${f(input.stock)} mm</span></div>
+        <div class="stat hero"><b>${x.stock.toLocaleString('en')}</b><span>${many ? 'new ' : ''}stock ${x.stock === 1 ? 'piece' : 'pieces'} of ${f(input.stock)} mm${x.offcutsUsed ? `, plus ${plural(x.offcutsUsed, 'offcut')}` : ''}</span></div>
         <div class="stat"><b>${F(x.material)}</b><span>mm of material</span></div>
         <div class="stat"><b>${F(x.waste)}</b><span>mm of waste${x.kerfTotal ? `, ${F(x.kerfTotal)} of it kerf` : ''}</span></div>
         <div class="stat"><b>${x.yield}</b><span>yield</span></div>
@@ -1214,25 +1519,26 @@ function drawResult(scroll = true) {
     <section class="card no-print"><h2>Cut bars</h2>
       <ul class="legend" aria-label="Legend">
         ${input.pieces.map((p, i) => `<li><span class="sw ${fillClass(i)}"><span class="tag" style="padding:0 3px">${letter(i)}</span></span>${f(p.len)}</li>`).join('')}
-        <li><span class="sw off"></span>Offcut</li>
+        <li><span class="sw off"></span>Left over</li>
       </ul>
       <div style="margin-top:16px">${plan.patterns.map((p) => `
-        <div class="pat"><div class="pat-head"><strong>${p.id}: cut on ${plural(p.stockPieces, 'piece')}</strong><span class="muted">${f(p.waste)} mm offcut</span></div>${bar(p)}</div>`).join('')}</div>
+        <div class="pat"><div class="pat-head"><strong>${p.id}: ${p.offcut ? `cut from ${p.stockPieces === 1 ? 'offcut' : `${p.stockPieces} offcuts of`} ${f(p.from)}` : `cut on ${plural(p.stockPieces, 'piece')}`}</strong><span class="muted">${f(p.waste)} mm left</span></div>${bar(p)}</div>`).join('')}</div>
     </section>
 
     <section class="card"><h2>Cutting table</h2>
       <div class="scroll" tabindex="0" role="region" aria-label="Patterns table"><table>
-        <thead><tr><th scope="col">Pattern</th><th scope="col" class="l">Pieces per stock piece</th><th scope="col">Runs</th><th scope="col">Stock pieces</th><th scope="col">Length used</th><th scope="col">Waste per piece</th></tr></thead>
-        <tbody>${plan.patterns.map((p) => `<tr><th scope="row">${p.id}</th><td class="l wrapcell">${x.formula(p)}</td><td>${p.runs}</td><td>${p.stockPieces}</td><td>${f(p.used)}</td><td>${f(p.waste)}</td></tr>`).join('')}</tbody>
-        <tfoot><tr><th scope="row">Total</th><td class="l wrapcell">All stock pieces</td><td>${x.runs}</td><td>${x.stock}</td><td>${F(x.usedTotal)}</td><td>${F(x.offcutTotal)}</td></tr></tfoot>
+        <thead><tr><th scope="col">Pattern</th>${many ? '<th scope="col" class="l">Cut from</th>' : ''}<th scope="col" class="l">Pieces per stock piece</th><th scope="col">Runs</th><th scope="col">Stock pieces</th><th scope="col">Length used</th><th scope="col">Waste per piece</th></tr></thead>
+        <tbody>${plan.patterns.map((p) => `<tr><th scope="row">${p.id}</th>${many ? `<td class="l">${x.source(p)}</td>` : ''}<td class="l wrapcell">${x.formula(p)}</td><td>${p.runs}</td><td>${p.stockPieces}</td><td>${f(p.used)}</td><td>${f(p.waste)}</td></tr>`).join('')}</tbody>
+        <tfoot><tr><th scope="row">Total</th><td class="l wrapcell"${many ? ' colspan="2"' : ''}>${x.offcutsUsed ? `${x.stock} new, ${plural(x.offcutsUsed, 'offcut')}` : 'All stock pieces'}</td><td>${x.runs}</td><td>${x.stock + x.offcutsUsed}</td><td>${F(x.usedTotal)}</td><td>${F(x.offcutTotal)}</td></tr></tfoot>
       </table></div>
       ${x.kerfTotal ? `<p class="muted small" style="margin-top:8px">Length used includes ${f(input.kerf)} mm of kerf per cut.</p>` : ''}
+      ${x.unused.length ? `<p class="small" style="margin-top:8px"><strong>Offcuts not used:</strong> ${x.unusedText}</p>` : ''}
     </section>
 
     <section class="card no-print"><h2>Requirements check</h2>
       <div class="scroll" tabindex="0" role="region" aria-label="Requirements table"><table>
         <thead><tr><th scope="col">Length</th><th scope="col">Quantity</th>${x.N > 1 ? `<th scope="col">${x.groupName}</th><th scope="col">Singles</th>` : ''}<th scope="col">Cut / required</th></tr></thead>
-        <tbody>${input.pieces.map((p) => `<tr><th scope="row">${f(p.len)}</th><td>${p.qty}</td>${x.N > 1 ? `<td>${Math.floor(p.qty / x.N)}</td><td>${p.qty % x.N}</td>` : ''}<td>${x.cut.get(p.len)} / ${p.qty} ${tick}<span class="sr"> matches</span></td></tr>`).join('')}</tbody>
+        <tbody>${input.pieces.map((p) => `<tr><th scope="row">${f(p.len)}</th><td>${p.qty}</td>${x.N > 1 ? `<td>${x.grouped.get(p.len) || 0}</td><td>${p.qty - (x.grouped.get(p.len) || 0) * x.N}</td>` : ''}<td>${x.cut.get(p.len)} / ${p.qty} ${tick}<span class="sr"> matches</span></td></tr>`).join('')}</tbody>
       </table></div>
     </section>
 
@@ -1241,7 +1547,7 @@ function drawResult(scroll = true) {
         <div class="step"><h3>${p.id}</h3><dl>
           <dt>Cut in order</dt><dd>${x.sequence(p).join(', ')}</dd>
           <dt>Used</dt><dd>${x.usedSum(p)}</dd>
-          <dt>Waste</dt><dd>${f(input.stock)} − ${f(p.used)} = ${f(p.waste)} mm</dd>
+          <dt>Waste</dt><dd>${f(p.from)} − ${f(p.used)} = ${f(p.waste)} mm</dd>
           <dt>Repeat</dt><dd>${x.repeat(p)}</dd></dl></div>`).join('')}</div>
       <div class="proof"><h3>How good is this plan?</h3>
         ${proofs(x).map(([title, lines]) => `<div><strong class="small">${title}</strong><ul class="small">${lines.map((l) => `<li>${l}</li>`).join('')}</ul></div>`).join('')}
@@ -1250,7 +1556,7 @@ function drawResult(scroll = true) {
 
   drawViewSwitch();
   refresh();
-  $('live').textContent = `Plan ready. ${plural(x.stock, 'stock piece')}, ${x.yield} yield, ${plural(plan.patterns.length, 'pattern')}. ${x.status}.`;
+  $('live').textContent = `Plan ready. ${plural(x.stock, many ? 'new stock piece' : 'stock piece')}${x.offcutsUsed ? ` and ${plural(x.offcutsUsed, 'offcut')}` : ''}, ${x.yield} yield, ${plural(plan.patterns.length, 'pattern')}. ${x.status}.`;
   if (scroll && matchMedia('(max-width: 999px)').matches) $('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
@@ -1281,10 +1587,10 @@ function reportText() {
   const x = figures(), { f, F, input, plan } = x;
   return [
     state.job.trim() || 'CUTTING PLAN', x.date.toLocaleDateString(undefined, { dateStyle: 'long' }),
-    `Stock length ${f(input.stock)} mm, minimum waste ${f(input.minWaste)} mm, kerf ${f(input.kerf)} mm`, `Mode: ${x.modeText}`, '',
-    `Stock pieces: ${x.stock}`, `Material: ${F(x.material)} mm`, `Waste: ${F(x.waste)} mm`, `Yield: ${x.yield}`, `Patterns: ${plan.patterns.length}`, `Result: ${x.status}`, '',
+    `Stock length ${f(input.stock)} mm, minimum waste ${f(input.minWaste)} mm${input.offcuts.length ? ` (${f(input.offcutWaste)} mm on offcuts)` : ''}, kerf ${f(input.kerf)} mm`, `Mode: ${x.modeText}`, '',
+    `${input.offcuts.length ? 'New stock' : 'Stock'} pieces: ${x.stock}`, ...(input.offcuts.length ? [`Offcuts used: ${x.offcutsUsed}`, ...(x.unused.length ? [`Offcuts not used: ${x.unusedText}`] : [])] : []), `Material: ${F(x.material)} mm`, `Waste: ${F(x.waste)} mm`, `Yield: ${x.yield}`, `Patterns: ${plan.patterns.length}`, `Result: ${x.status}`, '',
     'PIECES', ...input.pieces.map((p) => `${f(p.len)} × ${p.qty}: cut ${x.cut.get(p.len)} of ${p.qty}`), '',
-    'CUTTING TABLE', ...plan.patterns.flatMap((p) => [`${p.id}: ${x.formula(p)}`, `  Used: ${x.usedSum(p)}`, `  Waste: ${f(input.stock)} − ${f(p.used)} = ${f(p.waste)} mm`, `  ${x.repeat(p)}`]), '',
+    'CUTTING TABLE', ...plan.patterns.flatMap((p) => [`${p.id}: ${x.formula(p)}`, `  Used: ${x.usedSum(p)}`, `  Waste: ${f(p.from)} − ${f(p.used)} = ${f(p.waste)} mm`, `  ${x.repeat(p)}`]), '',
     'LOWER BOUND', ...proofs(x).flatMap(([t, lines]) => [t, ...lines.map((l) => '  ' + l)]),
   ].join('\n');
 }
@@ -1293,11 +1599,11 @@ function downloadCsv() {
   // Quote everything; a leading ' stops spreadsheets running a job name as a formula.
   const cell = (v) => `"${String(v).replace(/^(?=[=+\-@\t\r])/, "'").replace(/"/g, '""')}"`;
   const rows = [
-    ['Job', state.job.trim()], ['Cutting plan', x.date.toLocaleDateString('en-CA')], ['Units', 'mm'], ['Stock length', f(input.stock)], ['Minimum waste', f(input.minWaste)], ['Kerf', f(input.kerf)], ['Mode', x.modeText],
-    ['Stock pieces', x.stock], ['Yield', x.yield], ['Result', x.status], [],
-    ['Pattern', 'Pieces per stock piece', 'Runs', 'Stock pieces', 'Length used', 'Waste per piece'],
-    ...plan.patterns.map((p) => [p.id, x.formula(p).replace(/×/g, 'x'), p.runs, p.stockPieces, f(p.used), f(p.waste)]),
-    ['Total', '', x.runs, x.stock, f(x.usedTotal), f(x.offcutTotal)], [],
+    ['Job', state.job.trim()], ['Cutting plan', x.date.toLocaleDateString('en-CA')], ['Units', 'mm'], ['Stock length', f(input.stock)], ['Minimum waste', f(input.minWaste)], ...(input.offcuts.length ? [['Minimum waste on offcuts', f(input.offcutWaste)]] : []), ['Kerf', f(input.kerf)], ['Mode', x.modeText],
+    [input.offcuts.length ? 'New stock pieces' : 'Stock pieces', x.stock], ...(input.offcuts.length ? [['Offcuts used', x.offcutsUsed], ['Offcuts not used', x.unusedText.replace(/×/g, 'x')]] : []), ['Yield', x.yield], ['Result', x.status], [],
+    ['Pattern', 'Cut from', 'Pieces per stock piece', 'Runs', 'Stock pieces', 'Length used', 'Waste per piece'],
+    ...plan.patterns.map((p) => [p.id, x.source(p), x.formula(p).replace(/×/g, 'x'), p.runs, p.stockPieces, f(p.used), f(p.waste)]),
+    ['Total', '', '', x.runs, x.stock + x.offcutsUsed, f(x.usedTotal), f(x.offcutTotal)], [],
     ['Length', 'Required', 'Cut'],
     ...input.pieces.map((p) => [f(p.len), p.qty, x.cut.get(p.len)]),
   ];
