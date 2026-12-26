@@ -1,0 +1,1279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Cutting Plan Optimiser</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b5f6e'/%3E%3Cpath d='M6 13h9v6H6zM17 13h5v6h-5z' fill='%23fff'/%3E%3Cpath d='M24 13h2v6h-2z' fill='%23fff' opacity='.45'/%3E%3C/svg%3E">
+<style>
+/* ---------- Tokens ---------- */
+:root {
+  --bg: #f1f4f4; --card: #ffffff; --field: #ffffff; --soft: #f5f8f8;
+  --ink: #15211f; --muted: #55645f; --line: #dbe2e1; --field-line: #84928f;
+  --accent: #0b5f6e; --accent-hover: #084b57; --on-accent: #ffffff; --accent-soft: #e0eef0;
+  --good: #0a6b2c; --good-soft: #e0f2e5; --warn: #7a4b00; --warn-soft: #fdf0d5; --bad: #a92020; --bad-soft: #fdeaea;
+  --hatch-a: #e3e8e7; --hatch-b: #c3cbc9;
+  /* One hue per length, in a fixed colour-blind-checked order */
+  --c0: #257de0; --c1: #f47230; --c2: #00b894; --c3: #f2a600; --c4: #ee7fac; --c5: #008a17; --c6: #6a4ce2; --c7: #ec4647;
+  --shadow: 0 1px 2px rgb(16 40 40 / .05), 0 6px 20px rgb(16 40 40 / .06);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1514; --card: #191f1e; --field: #111716; --soft: #202827;
+    --ink: #e9efed; --muted: #a2b0ac; --line: #2d3735; --field-line: #70807b;
+    --accent: #6fc9d6; --accent-hover: #8fdae4; --on-accent: #06252b; --accent-soft: #17363b;
+    --good: #74d58f; --good-soft: #15331e; --warn: #f0c060; --warn-soft: #3a2c0d; --bad: #ff9d9d; --bad-soft: #401c1c;
+    --hatch-a: #2a3332; --hatch-b: #44504d;
+    --c0: #338ced; --c1: #e76624; --c2: #00a888; --c3: #d28e05; --c4: #e24d8b; --c5: #0aac23; --c6: #9887ef; --c7: #eb6263;
+    --shadow: 0 1px 2px rgb(0 0 0 / .3), 0 6px 20px rgb(0 0 0 / .25);
+  }
+}
+
+/* ---------- Base (360px first) ---------- */
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 16px/1.5 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  padding-bottom: calc(84px + env(safe-area-inset-bottom));  /* room for the sticky button */
+}
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 1.35rem; line-height: 1.2; letter-spacing: -.015em; }
+h2 { font-size: 1.1rem; line-height: 1.3; }
+h3 { font-size: 1rem; }
+[hidden] { display: none !important; }
+.muted { color: var(--muted); }
+.small { font-size: .875rem; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.print-only { display: none; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+.wrap { max-width: 1360px; margin: 0 auto; padding: 10px 12px 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px 16px; }
+.top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-left: 4px; }
+#reset { flex: none; display: flex; align-items: center; gap: 8px; color: var(--bad); background: var(--bad-soft); border-color: var(--bad); }
+#reset:hover { background: var(--bad); color: var(--card); }
+#reset:focus-visible { outline-color: var(--bad); }
+.col { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; min-width: 0; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); padding: 16px; min-width: 0; }
+.card > h2 + *, .card > .head + * { margin-top: 12px; }
+
+/* ---------- Buttons and fields ---------- */
+button { font: inherit; color: inherit; cursor: pointer; }
+.btn {
+  min-height: 44px; padding: 8px 14px; border-radius: 12px; border: 1px solid var(--line);
+  background: var(--card); font-weight: 600; font-size: .9375rem; transition: background .15s, border-color .15s;
+}
+.btn:hover { background: var(--soft); border-color: var(--field-line); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.btn.primary:hover { background: var(--accent-hover); }
+.btn:disabled { opacity: .7; cursor: progress; }
+.print-btn { flex: 1 0 100%; display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 54px; font-size: 1.0625rem; font-weight: 700; box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 35%, transparent); }
+.btn.square { width: 48px; height: 48px; padding: 0; display: grid; place-items: center; }
+.csv-btn { flex: 1; min-height: 48px; }
+.print-btn:active { transform: translateY(1px); }
+.btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.icon-btn { width: 44px; height: 44px; border: 0; border-radius: 12px; background: none; color: var(--muted); display: grid; place-items: center; }
+.icon-btn:hover { background: var(--bad-soft); color: var(--bad); }
+
+label, legend { font-size: .875rem; font-weight: 600; }
+.field { display: grid; gap: 4px; min-width: 0; }
+input, textarea {
+  font: inherit; font-size: 16px; width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px; color: var(--ink);
+  background: var(--field); border: 1px solid var(--field-line); border-radius: 12px;
+}
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: .8; }
+[aria-invalid="true"] { border-color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad); }
+.suffix { position: relative; }
+.suffix input { padding-right: 38px; }
+.suffix span { position: absolute; right: 11px; top: 0; height: 100%; display: grid; place-items: center; color: var(--muted); font-size: .875rem; pointer-events: none; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: end; }
+
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+legend { padding: 0; margin-bottom: 4px; }
+.seg-ctl { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 4px; background: var(--soft); border: 1px solid var(--line); border-radius: 14px; }
+.seg-ctl label { position: relative; display: grid; place-items: center; min-height: 44px; border-radius: 10px; cursor: pointer; transition: background .15s; }
+.seg-ctl input { position: absolute; inset: 0; opacity: 0; min-height: 0; height: 100%; cursor: pointer; }
+.seg-ctl label:has(:checked) { background: var(--accent); color: var(--on-accent); }
+.seg-ctl label:has(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- Settings panel ---------- */
+summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 12px; min-height: 44px; border-radius: 10px; }
+summary::-webkit-details-marker { display: none; }
+summary::after { content: ""; flex: none; width: 9px; height: 9px; margin: 0 6px 4px auto; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); transition: transform .2s; }
+details[open] > summary::after { transform: translateY(4px) rotate(225deg); }
+#settings { padding-block: 8px; }
+#settings[open] { padding-bottom: 16px; }
+.settings-body { display: grid; gap: 16px; padding-top: 14px; }
+
+/* ---------- Piece list ---------- */
+.row, .row-head { display: grid; grid-template-columns: minmax(0, 1fr) 148px 44px; gap: 8px; align-items: center; }
+.row-head { font-size: .8125rem; font-weight: 600; color: var(--muted); padding: 0 2px 4px; }
+#rows { display: grid; gap: 8px; }
+.stepper { display: grid; grid-template-columns: 44px 1fr 44px; border: 1px solid var(--field-line); border-radius: 12px; background: var(--field); overflow: hidden; }
+.stepper input { border: 0; border-radius: 0; padding: 8px 2px; text-align: center; font-variant-numeric: tabular-nums; }
+.stepper button { border: 0; background: var(--soft); font-size: 1.375rem; line-height: 1; color: var(--accent); transition: background .15s; }
+.stepper button:hover { background: var(--accent-soft); }
+.stepper button:disabled { color: var(--muted); opacity: .5; cursor: default; }
+.stepper :focus-visible { outline-offset: -3px; }
+.stepper:has([aria-invalid="true"]) { border-color: var(--bad); }
+#add { width: 100%; border-style: dashed; border-color: var(--accent); color: var(--accent); }
+#add:hover { background: var(--accent-soft); }
+.err { color: var(--bad); font-size: .875rem; font-weight: 500; }
+.row .err { grid-column: 1 / -1; }
+.err:empty { display: none; }
+.pieces-foot { display: grid; gap: 12px; margin-top: 12px; }
+#bulk summary { font-weight: 600; font-size: .9375rem; }
+#bulk .field { gap: 8px; }
+textarea { min-height: 120px; resize: vertical; font-variant-numeric: tabular-nums; }
+
+/* ---------- Sticky action bar ---------- */
+.bar-fixed { position: fixed; inset: auto 0 0 0; z-index: 5; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--line); }
+.bar-fixed .btn { width: 100%; min-height: 50px; font-size: 1rem; display: flex; align-items: center; justify-content: center; gap: 10px; }
+.spin { width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid currentColor; border-right-color: transparent; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(1turn); } }
+
+/* ---------- Messages ---------- */
+.note { border-radius: 12px; padding: 12px 14px; font-size: .9375rem; }
+.note.bad { background: var(--bad-soft); color: var(--bad); }
+.note.warn { background: var(--warn-soft); color: var(--warn); }
+.note ul { margin: 4px 0 0; padding-left: 20px; }
+.note.flex { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; }
+.empty { text-align: center; padding: 36px 20px; display: grid; justify-items: center; gap: 10px; }
+.empty .spin { width: 36px; height: 36px; color: var(--accent); }
+.empty .demo { width: min(280px, 100%); height: 34px; display: flex; gap: 2px; }
+.empty .demo i { border-radius: 6px; background: var(--accent); opacity: .85; }
+.empty .demo i:last-child { opacity: 1; }
+#toast { position: fixed; left: 50%; bottom: calc(92px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 9; width: max-content; max-width: calc(100vw - 24px); background: var(--ink); color: var(--bg); border-radius: 12px; padding: 6px 8px 6px 16px; min-height: 44px; display: flex; align-items: center; gap: 8px; font-size: .9375rem; box-shadow: var(--shadow); }
+#toast button { border: 0; background: none; font-weight: 700; text-decoration: underline; min-height: 44px; padding: 0 10px; }
+
+/* ---------- Results ---------- */
+.badge { display: inline-flex; align-items: center; gap: 6px; border-radius: 99px; padding: 5px 12px; font-size: .875rem; font-weight: 600; }
+.badge.good { background: var(--good-soft); color: var(--good); }
+.badge.warn { background: var(--warn-soft); color: var(--warn); }
+.head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.stat { background: var(--soft); border: 1px solid var(--line); border-radius: 14px; padding: 12px; min-width: 0; }
+.stat b { display: block; font-size: 1.25rem; line-height: 1.25; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.stat span { font-size: .875rem; color: var(--muted); display: block; }
+.stat.hero { grid-column: 1 / -1; background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.stat.hero b { font-size: 2.75rem; line-height: 1.05; }
+.stat.hero span { color: inherit; }
+
+.scroll { position: relative; overflow-x: auto; margin-inline: -16px; padding-inline: 16px; }
+table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: .9375rem; font-variant-numeric: tabular-nums; }
+th, td { padding: 10px 12px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+thead th { font-size: .8125rem; color: var(--muted); font-weight: 600; vertical-align: bottom; }
+th:first-child, td.l, th.l { text-align: left; }
+th:first-child { position: sticky; left: -16px; background: var(--card); padding-left: 0; box-shadow: 1px 0 0 var(--line); z-index: 1; }
+tfoot th, tfoot td { font-weight: 700; border-bottom: 0; }
+td.wrapcell { white-space: normal; min-width: 150px; }
+.ok { color: var(--good); font-weight: 700; }
+
+/* Cut bars */
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: .875rem; list-style: none; padding: 0; margin: 0; }
+.legend li { display: flex; align-items: center; gap: 6px; }
+.sw { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; flex: none; }
+.pat + .pat { margin-top: 18px; }
+.pat-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; margin-bottom: 6px; font-size: .9375rem; }
+.bar { display: flex; height: 44px; border-radius: 8px; overflow: hidden; background: var(--card); }
+.seg { flex: 0 0 auto; container-type: inline-size; display: grid; place-items: center; min-width: 0; overflow: hidden; border-right: 2px solid var(--card); }
+.bar.dense .seg { border-right-width: 1px; }
+.kerf { flex: 0 0 auto; min-width: 1px; background: var(--ink); }
+.off { flex: 1 1 0; background: repeating-linear-gradient(135deg, var(--hatch-a) 0 6px, var(--hatch-b) 6px 8px); }
+/* Labels sit on a plate so they stay readable on every hue and texture.
+   Wide segments show the length, narrow ones the legend letter. */
+.tag { background: var(--card); color: var(--ink); border-radius: 5px; padding: 1px 5px; font-size: .75rem; font-weight: 700; line-height: 1.35; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.seg .full, .seg .key { display: none; }
+@container (min-width: 17px) { .seg .key { display: block; padding-inline: 3px; } }
+@container (min-width: 50px) { .seg .key { display: none; } .seg .full { display: block; } }
+.f0 { background-color: var(--c0); } .f1 { background-color: var(--c1); } .f2 { background-color: var(--c2); } .f3 { background-color: var(--c3); }
+.f4 { background-color: var(--c4); } .f5 { background-color: var(--c5); } .f6 { background-color: var(--c6); } .f7 { background-color: var(--c7); }
+/* More than 8 lengths: same hues again with a texture, never an invented hue */
+.v1 { background-image: repeating-linear-gradient(45deg, transparent 0 5px, rgb(255 255 255 / .5) 5px 8px); }
+.v2 { background-image: radial-gradient(rgb(255 255 255 / .65) 1.6px, transparent 2px); background-size: 8px 8px; }
+.v3 { background-image: repeating-linear-gradient(90deg, transparent 0 5px, rgb(0 0 0 / .4) 5px 7px); }
+
+/* Report */
+.steps { display: grid; gap: 12px; }
+.step { border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+.step dl { display: grid; gap: 6px; margin: 8px 0 0; }
+.step dt { font-size: .8125rem; color: var(--muted); font-weight: 600; }
+.step dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.proof { display: grid; gap: 8px; margin-top: 16px; }
+.proof ul { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+
+/* ---------- Tablet and desktop ---------- */
+@media (min-width: 640px) {
+  .wrap { padding: 14px 20px 24px; }
+  .stats { grid-template-columns: repeat(4, 1fr); }
+  .print-btn { flex: 0 0 auto; padding-inline: 28px; }
+  .csv-btn { flex: none; }
+  .btns { align-items: center; }
+  .card { padding: 20px; }
+  #settings { padding-block: 10px; } #settings[open] { padding-bottom: 20px; }
+  .scroll { margin-inline: -20px; padding-inline: 20px; } th:first-child { left: -20px; }
+  .step dl { grid-template-columns: 110px 1fr; gap: 6px 12px; }
+}
+@media (min-width: 1000px) {
+  body { padding-bottom: 0; }
+  .wrap { grid-template-columns: 400px minmax(0, 1fr); gap: 14px 20px; padding: 16px 24px 28px; }
+  .top { grid-column: 1 / -1; }
+  .bar-fixed { position: sticky; inset: auto auto 0; margin-top: -8px; padding: 8px 0 16px; border: 0; background: var(--bg); }
+  #toast { bottom: 24px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } .spin { animation-duration: 2.4s; } }
+
+/* ---------- Print: A4 portrait, black and white safe ---------- */
+@page { size: A4 portrait; margin: 12mm; }
+@media print {
+  :root {
+    color-scheme: light;
+    --bg: #fff; --card: #fff; --soft: #fff; --ink: #000; --muted: #333; --line: #999; --accent: #000; --on-accent: #000;
+    --good: #000; --good-soft: #fff; --warn: #000; --warn-soft: #fff; --shadow: none; --hatch-a: #fff; --hatch-b: #aaa;
+  }
+  * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  body { padding: 0; font-size: 10pt; background: #fff; }
+  .no-print, .top, #inputs, #toast { display: none !important; }
+  .print-only { display: block; }
+  .print-head { border-bottom: 2px solid #000; padding-bottom: 8px; margin-bottom: 12px; }
+  .print-head h1 { font-size: 16pt; margin-bottom: 4px; }
+  .wrap, .col { display: block; padding: 0; max-width: none; }
+  .card { border: 0; border-radius: 0; padding: 0 1px; margin: 0 0 16px; }
+  .card h2 { font-size: 12pt; break-after: avoid; page-break-after: avoid; }
+  .stats { grid-template-columns: repeat(5, 1fr); gap: 6px; }
+  .stat, .stat.hero { grid-column: auto; background: #fff; border: 1px solid #666; border-radius: 6px; padding: 6px 8px; }
+  .stat b, .stat.hero b { font-size: 12pt; line-height: 1.3; }
+  .stat span { font-size: 8pt; }
+  .badge { border: 1px solid #000; }
+  .scroll { overflow: visible; margin: 0; padding: 0; }
+  table { font-size: 9pt; page-break-inside: avoid; break-inside: avoid; }
+  tr, .stat { page-break-inside: avoid; break-inside: avoid; }
+  thead { display: table-header-group; } tfoot { display: table-row-group; }
+  th, td { padding: 4px 6px; }
+  th:first-child { position: static; box-shadow: none; }
+}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <header class="top">
+    <h1>Cutting Plan Optimiser</h1>
+    <button type="button" class="btn" id="reset"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v6h6"/><path d="M3.5 10a9 9 0 1 1-.4 4"/></svg>Reset</button>
+  </header>
+
+  <!-- ================= Inputs ================= -->
+  <form class="col" id="inputs" novalidate>
+    <div class="card field">
+      <label for="job">Job name (optional)</label>
+      <input id="job" maxlength="80" autocomplete="off" placeholder="Shown on the printed report">
+    </div>
+    <details class="card" id="settings">
+      <summary>
+        <div><h2>Settings</h2><div class="muted small" id="settings-line"></div></div>
+      </summary>
+      <div class="settings-body">
+        <div class="grid2">
+          <div class="field"><label for="stock">Stock length</label>
+            <div class="suffix"><input id="stock" inputmode="numeric" autocomplete="off" aria-describedby="settings-err"><span>mm</span></div></div>
+          <div class="field"><label for="waste">Minimum waste</label>
+            <div class="suffix"><input id="waste" inputmode="numeric" autocomplete="off" aria-describedby="settings-err"><span>mm</span></div></div>
+          <div class="field" style="grid-column: 1 / -1"><label for="kerf">Saw kerf per cut</label>
+            <div class="suffix"><input id="kerf" inputmode="decimal" autocomplete="off" aria-describedby="settings-err"><span>mm</span></div></div>
+        </div>
+        <fieldset>
+          <legend>Cutting mode</legend>
+          <div class="seg-ctl">
+            <label><input type="radio" name="mode" value="paired">Paired</label>
+            <label><input type="radio" name="mode" value="single">Single</label>
+          </div>
+        </fieldset>
+        <div class="field" id="group-field">
+          <label for="group">Stock pieces cut together</label>
+          <input id="group" inputmode="numeric" autocomplete="off" aria-describedby="group-help settings-err">
+          <p class="muted small" id="group-help">Each pattern is cut on this many pieces at once. Any left over are cut singly.</p>
+        </div>
+        <p class="err" id="settings-err"></p>
+      </div>
+    </details>
+
+    <section class="card" aria-labelledby="pieces-h">
+      <div class="head"><h2 id="pieces-h">Pieces needed</h2><span class="muted small" id="pieces-sum"></span></div>
+      <div>
+        <div class="row-head" aria-hidden="true"><span>Length (mm)</span><span>Quantity</span><span></span></div>
+        <div id="rows"></div>
+        <div class="pieces-foot">
+          <button type="button" class="btn" id="add">+ Add size</button>
+          <button type="button" class="btn" id="merge" hidden>Merge duplicates</button>
+          <details id="bulk">
+            <summary>Paste a list</summary>
+            <div class="field">
+              <label for="bulk-text">One size per line: length x quantity</label>
+              <textarea id="bulk-text" placeholder="2100 x 10&#10;1850, 4"></textarea>
+              <p class="err" id="bulk-err" role="alert"></p>
+              <div class="btns"><button type="button" class="btn" id="bulk-add">Add to list</button></div>
+            </div>
+          </details>
+          <div class="btns">
+            <button type="button" class="btn" id="example">Example data</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="bar-fixed"><button type="submit" class="btn primary" id="calc">Calculate</button></div>
+  </form>
+
+  <!-- ================= Results ================= -->
+  <section class="col" id="results" aria-label="Results" tabindex="-1" style="outline:0"></section>
+</main>
+<div id="live" class="sr" aria-live="polite"></div>
+<div id="toast" role="status" hidden></div>
+
+<script>
+/* =====================================================================
+ * SOLVER MODULE
+ * A pure function with no DOM access. The page uses it directly (for
+ * verification) and also turns its source into a Web Worker, so there is
+ * exactly one copy of the algorithm. All lengths are whole numbers.
+ * ===================================================================== */
+function solverModule() {
+  'use strict';
+  const now = () => Date.now();
+  const sum = (a) => a.reduce((x, y) => x + y, 0);
+  const gcd = (a, b) => { while (b) { const t = a % b; a = b; b = t; } return a; };
+  const dot = (w, c) => { let t = 0; for (let i = 0; i < w.length; i++) t += w[i] * c[i]; return t; };
+
+  /* First-fit / best-fit decreasing. `w` is sorted longest first and
+   * `counts[i]` is how many items of length w[i] to place.
+   * A bin is an array of counts, one entry per length. */
+  function heuristic(w, counts, cap, bestFit) {
+    const bins = [], room = [];
+    for (let i = 0; i < w.length; i++) {
+      let from = 0; // first-fit: identical items never fit an earlier bin
+      for (let k = 0; k < counts[i]; k++) {
+        let pick = -1;
+        for (let b = from; b < bins.length; b++) {
+          if (room[b] < w[i]) continue;
+          if (!bestFit) { pick = b; break; }
+          if (pick < 0 || room[b] < room[pick]) pick = b;
+        }
+        if (pick < 0) { pick = bins.length; bins.push(new Array(w.length).fill(0)); room.push(cap); }
+        bins[pick][i]++; room[pick] -= w[i];
+        if (!bestFit) from = pick;
+      }
+    }
+    return bins;
+  }
+
+  /* Martello-Toth L2 bound. Pieces longer than half a bin can never share
+   * one, which often proves more than ceil(total / U) does. */
+  function strongBound(w, counts, cap) {
+    let best = 0;
+    const tryK = (K) => {
+      let n1 = 0, n2 = 0, s2 = 0, s3 = 0;
+      for (let i = 0; i < w.length; i++) {
+        const c = counts[i];
+        if (!c) continue;
+        if (w[i] > cap - K) n1 += c;
+        else if (w[i] * 2 > cap) { n2 += c; s2 += c * w[i]; }
+        else if (w[i] >= K) s3 += c * w[i];
+      }
+      best = Math.max(best, n1 + n2 + Math.max(0, Math.ceil((s3 - (n2 * cap - s2)) / cap)));
+    };
+    tryK(0);
+    for (let i = 0; i < w.length; i++) if (counts[i] && w[i] * 2 <= cap) tryK(w[i]);
+    return best;
+  }
+
+  /* Can the items be packed into exactly B bins (or fewer)?
+   * Returns { r:'yes', bins } | { r:'no' } (proved) | { r:'unknown' }.
+   *
+   * Depth-first branch and bound, one bin per level:
+   *  - the longest remaining piece must go somewhere, so it always opens
+   *    the next bin (removes bin-order symmetry);
+   *  - only "full" bins are tried, i.e. no remaining piece still fits. Any
+   *    solution can be rearranged into that shape, so nothing is lost;
+   *  - B bins may waste at most B*cap - total between them. Each bin spends
+   *    part of that budget, and a branch dies when it is overspent;
+   *  - piece sets already shown to fail are remembered and skipped, which
+   *    also covers identical bins tried in a different order.
+   * Passes widen from "a few best bins per level" to "all of them". Only a
+   * pass that skipped nothing is allowed to answer 'no'. */
+  function fitsInto(w, counts, cap, B, deadline) {
+    const n = w.length, total = dot(w, counts);
+    if (total === 0) return { r: 'yes', bins: [] };
+    if (total > B * cap || strongBound(w, counts, cap) > B) return { r: 'no' };
+    const WIDTHS = [[3, 3e3], [12, 2e4], [60, 1e5], [1000, 1e6], [2e5, Infinity]];
+
+    for (const [width, maxNodes] of WIDTHS) {
+      let nodes = 0, steps = 0, skipped = false, stop = false;
+      const rem = counts.slice(), chosen = [], failed = new Set();
+      const tick = () => { if ((++steps & 1023) === 0 && now() > deadline) stop = true; return stop; };
+
+      // All full bins that contain the longest remaining piece, least waste first.
+      const fullBins = (lead, budget) => {
+        const out = [], take = new Array(n).fill(0), after = new Array(n + 1).fill(0);
+        let smallest = Infinity, stepCap = steps + width * 400;
+        for (let i = n - 1; i >= lead; i--) {
+          after[i] = after[i + 1] + rem[i] * w[i];
+          if (rem[i] && smallest === Infinity) smallest = w[i];
+        }
+        const walk = (i, room, minLeft) => {
+          if (stop || out.length >= width || steps > stepCap) { skipped = true; return; }
+          if (tick()) return;
+          if (room - after[i] > budget) return;          // can never be filled enough
+          if (i === n || room < smallest) {
+            if (room <= budget && room < minLeft) out.push({ take: take.slice(), waste: room });
+            return;
+          }
+          if (!rem[i]) return walk(i + 1, room, minLeft);
+          const max = Math.min(rem[i], Math.floor(room / w[i]));
+          for (let c = max; c >= (i === lead ? 1 : 0); c--) {
+            take[i] = c;
+            walk(i + 1, room - c * w[i], c < rem[i] ? w[i] : minLeft);
+          }
+          take[i] = 0;
+        };
+        walk(lead, cap, Infinity);
+        return out.sort((a, b) => a.waste - b.waste);
+      };
+
+      const dfs = (binsLeft, budget) => {
+        let lead = 0;
+        while (lead < n && !rem[lead]) lead++;
+        if (lead === n) return true;
+        if (!binsLeft) return false;
+        if (++nodes > maxNodes) stop = true;
+        if (stop) return false;
+        const key = rem.join();                           // binsLeft follows from depth
+        const id = binsLeft + '|' + key;
+        if (failed.has(id)) return false;
+        if (strongBound(w, rem, cap) > binsLeft) return false;
+        for (const bin of fullBins(lead, budget)) {
+          for (let i = lead; i < n; i++) rem[i] -= bin.take[i];
+          chosen.push(bin.take);
+          if (dfs(binsLeft - 1, budget - bin.waste)) return true;
+          chosen.pop();
+          for (let i = lead; i < n; i++) rem[i] += bin.take[i];
+          if (stop) return false;
+        }
+        if (failed.size < 4e5) failed.add(id);
+        return false;
+      };
+
+      let ok = false;
+      try { ok = dfs(B, B * cap - total); } catch (e) {
+        if (!(e instanceof RangeError)) throw e;          // recursion too deep: undecided
+        return { r: 'unknown' };
+      }
+      if (ok) return { r: 'yes', bins: chosen };
+      if (!stop && !skipped) return { r: 'no' };
+      if (now() > deadline) break;
+    }
+    return { r: 'unknown' };
+  }
+
+  /* Linear-programming relaxation (Gilmore-Gomory column generation): allow
+   * fractional runs of each pattern and find the cheapest mix. Rounding its
+   * value up is a very tight lower bound, and its patterns are an excellent
+   * starting point for large jobs. Returns null if it cannot be used. */
+  function relax(w, counts, cap, deadline) {
+    const m = w.length;
+    if (cap > 60000 || m > 150) return null;
+    // Bounded knapsack by binary splitting: the most valuable single bin.
+    const parts = [];
+    for (let i = 0; i < m; i++) {
+      let left = Math.min(counts[i], Math.floor(cap / w[i]));
+      for (let k = 1; left > 0; k *= 2) { const c = Math.min(k, left); parts.push([i, c]); left -= c; }
+    }
+    if (parts.length * cap > 6e7) return null;
+    const val = new Float64Array(cap + 1), used = new Uint8Array(parts.length * (cap + 1));
+    const bestBin = (y) => {
+      val.fill(0); used.fill(0);
+      parts.forEach(([i, c], p) => {
+        const size = c * w[i], gain = c * y[i], row = p * (cap + 1);
+        if (gain <= 1e-12) return;
+        for (let r = cap; r >= size; r--) {
+          const v = val[r - size] + gain;
+          if (v > val[r] + 1e-12) { val[r] = v; used[row + r] = 1; }
+        }
+      });
+      const bin = new Array(m).fill(0);
+      for (let p = parts.length - 1, r = cap; p >= 0; p--) {
+        if (used[p * (cap + 1) + r]) { bin[parts[p][0]] += parts[p][1]; r -= parts[p][1] * w[parts[p][0]]; }
+      }
+      return { bin, value: val[cap] };
+    };
+    // Revised simplex, starting from one single-length pattern per length.
+    const basis = [], inv = [], x = [];
+    for (let i = 0; i < m; i++) {
+      const k = Math.min(counts[i], Math.floor(cap / w[i]));
+      basis.push(counts.map((_, j) => (j === i ? k : 0)));
+      inv.push(counts.map((_, j) => (j === i ? 1 / k : 0)));
+      x.push(counts[i] / k);
+    }
+    let bound = 0;
+    for (let iter = 0; iter < 5000 && now() < deadline; iter++) {
+      const y = new Array(m).fill(0);
+      for (const row of inv) for (let j = 0; j < m; j++) y[j] += row[j];
+      const { bin, value } = bestBin(y);
+      // y / value is feasible for the dual, so this bound holds at any iteration.
+      bound = Math.max(bound, dot(y, counts) / value);
+      if (value <= 1 + 1e-9 || Math.ceil(bound - 1e-6) >= sum(x) - 1e-9) break;
+      const d = inv.map((row) => dot(row, bin));
+      let out = -1, step = Infinity;
+      for (let i = 0; i < m; i++) if (d[i] > 1e-9 && x[i] / d[i] < step - 1e-12) { step = x[i] / d[i]; out = i; }
+      if (out < 0) break;
+      for (let j = 0; j < m; j++) inv[out][j] /= d[out];
+      for (let i = 0; i < m; i++) {
+        if (i === out) continue;
+        x[i] = Math.max(0, x[i] - step * d[i]);
+        for (let j = 0; j < m; j++) inv[i][j] -= d[i] * inv[out][j];
+      }
+      x[out] = step; basis[out] = bin;
+    }
+    return { bound: Math.ceil(bound - 1e-6), basis, x };
+  }
+
+  /* Build a B-bin plan from the relaxation: keep the whole runs of each
+   * pattern and search only for the small remainder. If that fails, release
+   * a few of the kept bins and search again. */
+  function roundRelaxation(rel, w, counts, cap, B, deadline) {
+    const floor = rel.x.map((v) => Math.floor(v + 1e-9));
+    const kept0 = sum(floor);
+    let seed = 1; // fixed seed: the same input always gives the same plan
+    const random = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+    for (let tries = 0; tries < 400 && now() < deadline; tries++) {
+      const runs = floor.slice();
+      for (let k = Math.min(kept0, tries === 0 ? 0 : 1 + (tries >> 3)); k > 0;) {
+        const j = random(runs.length);
+        if (runs[j]) { runs[j]--; k--; }
+      }
+      const rest = counts.map((c, i) => c - sum(runs.map((r, j) => r * rel.basis[j][i])));
+      if (rest.some((c) => c < 0)) return null;           // numerical trouble
+      const res = fitsInto(w, rest, cap, B - sum(runs), Math.min(deadline, now() + 200));
+      if (res.r === 'yes') return res.bins.concat(...runs.map((r, j) => Array.from({ length: r }, () => rel.basis[j])));
+      if (!kept0) return null;
+    }
+    return null;
+  }
+
+  /* Tie-break: keep the bin count, but empty one bin as far as possible so
+   * the waste collects in a single reusable offcut. Tries ever larger
+   * contents for that bin and asks whether the rest fits in B-1 bins. */
+  function concentrateWaste(w, counts, cap, bins, deadline) {
+    if (bins.length < 2) return bins;
+    if (bins.length > 14) {
+      // Large job: repack only the 12 emptiest bins, where the slack is.
+      const byLoad = [...bins].sort((a, b) => dot(w, a) - dot(w, b));
+      const loose = byLoad.slice(0, 12);
+      const part = counts.map((_, i) => sum(loose.map((b) => b[i])));
+      return [...concentrateWaste(w, part, cap, loose, deadline), ...byLoad.slice(12)];
+    }
+    const B = bins.length, total = dot(w, counts);
+    const current = Math.min(...bins.map((b) => dot(w, b)));
+    const least = Math.max(total - (B - 1) * cap, 1);
+    const options = [], take = new Array(w.length).fill(0);
+    let steps = 0;
+    const walk = (i, load) => {
+      if (++steps > 2e5 || options.length >= 4000) return;
+      if (i < 0) { if (load >= least && load < current) options.push({ take: take.slice(), load }); return; }
+      for (let c = 0; c <= counts[i] && load + c * w[i] < current; c++) { take[i] = c; walk(i - 1, load + c * w[i]); }
+      take[i] = 0;
+    };
+    walk(w.length - 1, 0);
+    options.sort((a, b) => a.load - b.load);
+    for (const o of options) {
+      if (now() > deadline) break;
+      const rest = counts.map((c, i) => c - o.take[i]);
+      const res = fitsInto(w, rest, cap, B - 1, Math.min(deadline, now() + 150));
+      if (res.r === 'yes') return [...res.bins, o.take];
+    }
+    return bins;
+  }
+
+  /* Minimum-bin packing. Starts from FFD and BFD, then tests every count
+   * from the lower bound upwards until one works. */
+  function pack(items, cap, start, limit, tieBreak) {
+    items = items.filter((p) => p.count > 0).sort((a, b) => b.cost - a.cost);
+    const counts = items.map((p) => p.count), raw = items.map((p) => p.cost);
+    const out = { items, bins: [], total: dot(raw, counts), lb: 0, strongLb: 0, heuristic: 0, ruledOut: [], undecided: [], proven: true };
+    if (!items.length) return out;
+
+    const g = raw.reduce(gcd);            // smaller numbers, same problem
+    const w = raw.map((x) => x / g), C = Math.floor(cap / g);
+    out.lb = Math.ceil(out.total / cap);
+    out.strongLb = Math.max(out.lb, strongBound(w, counts, C));
+
+    let best = heuristic(w, counts, C, false);
+    const bfd = heuristic(w, counts, C, true);
+    if (bfd.length < best.length) best = bfd;
+    out.heuristic = best.length;
+
+    const searchEnd = start + limit * (tieBreak ? 0.8 : 1);
+    let rel = null;
+    for (let B = out.strongLb; B < best.length; B++) {
+      const left = searchEnd - now();
+      // Keep some time in hand for the next count up, which is easier to reach.
+      const until = B + 1 < best.length ? now() + left * 0.6 : searchEnd;
+      let res = { r: 'unknown' };
+      if (rel && rel.bound > B) res = { r: 'no' };          // already ruled out by the relaxation
+      else if (left > 0) res = fitsInto(w, counts, C, B, Math.min(until, now() + limit * 0.04)); // quick try
+      if (res.r === 'unknown' && left > 0) {
+        if (!rel) {
+          rel = relax(w, counts, C, now() + limit * 0.3) || { bound: 0 };
+          out.strongLb = Math.max(out.strongLb, rel.bound);
+        }
+        if (rel.bound > B) res = { r: 'no' };
+        else {
+          const bins = rel.x && roundRelaxation(rel, w, counts, C, B, now() + (until - now()) * 0.5);
+          res = bins ? { r: 'yes', bins } : fitsInto(w, counts, C, B, until);
+        }
+      }
+      if (res.r === 'yes') { best = res.bins; break; }
+      (res.r === 'no' ? out.ruledOut : out.undecided).push(B);
+    }
+    out.proven = out.undecided.length === 0;
+    if (tieBreak) best = concentrateWaste(w, counts, C, best, Math.min(start + limit, now() + limit * 0.2));
+    out.bins = best;
+    return out;
+  }
+
+  /* Turn identical bins into one pattern with a run count. */
+  function toPatterns(res, prefix, perRun, input) {
+    const seen = new Map();
+    for (const bin of res.bins) {
+      const k = bin.join();
+      if (seen.has(k)) seen.get(k).runs++; else seen.set(k, { bin, runs: 1 });
+    }
+    return [...seen.values()].map(({ bin, runs }) => {
+      const cuts = [];
+      bin.forEach((c, i) => { if (c) cuts.push({ len: res.items[i].len, count: c }); });
+      const pieces = sum(cuts.map((c) => c.count));
+      const length = sum(cuts.map((c) => c.len * c.count));
+      const kerf = pieces * input.kerf;
+      return { cuts, pieces, length, kerf, used: length + kerf, waste: input.stock - length - kerf, runs, perRun, stockPieces: runs * perRun };
+    }).sort((a, b) => a.waste - b.waste || b.runs - a.runs)
+      .map((p, i) => ({ id: prefix + (i + 1), ...p }));
+  }
+
+  /* input: { stock, minWaste, kerf, group (1 = single mode), limit (ms),
+   *          pieces: [{ len, qty }] with distinct lengths } */
+  function solve(input) {
+    const start = now(), N = input.group, U = input.stock - input.minWaste;
+    const item = (p, count) => ({ len: p.len, cost: p.len + input.kerf, count });
+    // One main item stands for N equal pieces, one on each of N stock pieces.
+    const main = pack(input.pieces.map((p) => item(p, Math.floor(p.qty / N))), U, start, input.limit * (N > 1 ? 0.8 : 1), true);
+    // Remainders go on single stock pieces: FFD, replaced only if the search
+    // finds a plan with strictly fewer stock pieces.
+    const rest = pack(input.pieces.map((p) => item(p, p.qty % N)), U, start, input.limit, false);
+    const patterns = [...toPatterns(main, 'P', N, input), ...toPatterns(rest, 'S', 1, input)];
+    const info = (r) => ({ total: r.total, lb: r.lb, strongLb: r.strongLb, heuristic: r.heuristic, bins: r.bins.length, ruledOut: r.ruledOut, undecided: r.undecided, proven: r.proven });
+    return { patterns, usable: U, main: info(main), rest: info(rest), proven: main.proven && rest.proven, ms: now() - start };
+  }
+
+  /* Independent check, recomputed from the cut lists alone.
+   * Returns a list of problems; an empty list means the plan is right. */
+  function verify(input, plan) {
+    const errors = [], cut = new Map();
+    for (const p of plan.patterns) {
+      let used = 0;
+      for (const c of p.cuts) {
+        if (!Number.isInteger(c.count) || c.count < 1) errors.push(p.id + ' has an invalid piece count');
+        used += c.count * (c.len + input.kerf);
+        cut.set(c.len, (cut.get(c.len) || 0) + c.count * p.stockPieces);
+      }
+      if (input.stock - used < input.minWaste) errors.push(p.id + ' leaves less than the minimum waste');
+      if (used !== p.used || input.stock - used !== p.waste) errors.push(p.id + ' has inconsistent totals');
+      if (p.stockPieces !== p.runs * p.perRun) errors.push(p.id + ' has an inconsistent stock count');
+    }
+    for (const p of input.pieces) {
+      const got = cut.get(p.len) || 0;
+      if (got !== p.qty) errors.push('a length needs ' + p.qty + ' pieces but the plan cuts ' + got);
+      cut.delete(p.len);
+    }
+    if (cut.size) errors.push('the plan cuts a length that was not requested');
+    return errors;
+  }
+
+  const stockCount = (plan) => sum(plan.patterns.map((p) => p.stockPieces));
+
+  /* Known examples. Returns rows for console.table. */
+  function selfTest() {
+    const make = (o, list) => ({ stock: 5600, minWaste: 50, kerf: 0, group: 1, limit: 2000, ...o, pieces: Object.entries(list).map(([l, q]) => ({ len: +l, qty: q })) });
+    const cases = [
+      ['Paired example: 8 patterns x 2', make({ group: 2 }, { 1846: 14, 1800: 12, 900: 6, 636: 2, 766: 2, 2746: 4, 1546: 2, 1200: 6 }), 16],
+      ['Single piece', make({}, { 1200: 1 }), 1],
+      ['Piece equal to usable length', make({}, { 5550: 3 }), 3],
+      ['Paired, all odd quantities', make({ group: 2 }, { 2000: 3, 1500: 1 }), 3],
+      ['Groups of 3 with remainders', make({ group: 3 }, { 2700: 7, 900: 2 }), 4],
+      ['Kerf stops a perfect fit', make({ kerf: 3 }, { 1850: 3 }), 2],
+      ['FFD needs 3, optimum is 2', make({ stock: 10, minWaste: 0 }, { 4: 2, 3: 4 }), 2],
+      ['500 equal long pieces', make({}, { 3000: 500 }), 500],
+    ];
+    return cases.map(([test, input, expected]) => {
+      const plan = solve(input), got = stockCount(plan);
+      return { test, expected, got, proven: plan.proven, pass: got === expected && plan.proven && verify(input, plan).length === 0 };
+    });
+  }
+
+  return { solve, verify, stockCount, selfTest };
+}
+</script>
+<script>
+'use strict';
+/* =====================================================================
+ * PAGE
+ * All lengths are in mm. Internally they are whole "ticks" of 0.01 mm, so a
+ * kerf such as 3.2 mm stays exact and the solver only sees whole numbers.
+ * ===================================================================== */
+const Solver = solverModule();
+const TICK = 100, HINT = 'a whole number';
+const TIME_LIMIT = 5000; // longest search, in ms; most jobs finish far sooner
+const MAX_PIECES = 10000, MAX_LENGTH = 1e6 * TICK; // 1 km
+const STORE_KEY = 'cutting-plan-v1';
+const EXAMPLE = [[1846, 14], [1800, 12], [900, 6], [636, 2], [766, 2], [2746, 4], [1546, 2], [1200, 6]];
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const plural = (n, one, many = one + 's') => n.toLocaleString('en') + ' ' + (n === 1 ? one : many);
+
+/* ---------- Lengths: a field is { t: ticks or null, s: text shown } ---------- */
+const fmt = (ticks) => String(+(ticks / TICK).toFixed(2));
+const fmtBig = (ticks) => (ticks / TICK).toLocaleString('en', { maximumFractionDigits: 2 });
+const mmField = (mm) => { const t = Math.round(mm * TICK); return { t, s: fmt(t) }; };
+function cleanNumber(text) {
+  const s = text.trim();
+  return /^\d{1,3}(,\d{3})+(\.\d+)?$/.test(s) ? s.replace(/,/g, '') : s; // 5,600 -> 5600
+}
+/* Returns ticks, or null when the text is not an acceptable length. */
+function parseLength(text, decimals = 0) {
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(cleanNumber(text));
+  if (!m) return null;
+  if ((m[2] || '').replace(/0+$/, '').length > decimals) return null;
+  return Math.round(parseFloat(m[0]) * TICK);
+}
+const parseCount = (text) => (/^\d+$/.test(cleanNumber(text)) ? +cleanNumber(text) : null);
+
+/* ---------- State ---------- */
+let state = {};
+let result = null;      // { input, plan, key, date }
+let showErrors = false; // stay quiet until the first Calculate
+const blankRow = () => ({ len: { t: null, s: '' }, qty: '1' });
+function defaults() {
+  state = { job: '', stock: mmField(5600), waste: mmField(50), kerf: mmField(0), mode: 'paired', group: '2', rows: [blankRow()] };
+}
+const isBlank = (r) => !r.len.s.trim() && ['', '1'].includes(r.qty.trim());
+
+function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch { /* storage unavailable */ } }
+function load() {
+  try {
+    const d = JSON.parse(localStorage.getItem(STORE_KEY));
+    if (!d || !Array.isArray(d.rows)) return;
+    const field = (f, decimals) => {
+      if (d.unit && Number.isSafeInteger(f.t)) return mmField(f.t / 1e5); // saved by the first version
+      const s = String(f.s ?? ''); return { s, t: parseLength(s, decimals) };
+    };
+    const next = {
+      job: String(d.job ?? ''), stock: field(d.stock), waste: field(d.waste), kerf: field(d.kerf, 2),
+      group: String(d.group), mode: d.mode === 'single' ? 'single' : 'paired',
+      rows: d.rows.map((r) => ({ len: field(r.len), qty: String(r.qty ?? '') })),
+    };
+    if (!next.rows.length) next.rows.push(blankRow());
+    state = next;
+  } catch { /* unreadable: keep defaults */ }
+}
+
+/* ---------- Share link ---------- */
+function shareUrl() {
+  const mm = (f) => String((f.t ?? 0) / TICK);
+  const p = state.rows.filter((r) => r.len.t && parseCount(r.qty)).map((r) => mm(r.len) + '*' + parseCount(r.qty)).join(';');
+  const q = new URLSearchParams({ j: state.job, s: mm(state.stock), w: mm(state.waste), k: mm(state.kerf), m: state.mode, g: state.group, p });
+  return location.href.split('#')[0] + '#' + q;
+}
+function loadHash() {
+  const q = new URLSearchParams(location.hash.slice(1));
+  if (!q.has('p') || !q.has('s')) return false;
+  const mm = (v) => { const n = parseFloat(v); return mmField(Number.isFinite(n) && n >= 0 ? n : 0); };
+  defaults();
+  Object.assign(state, { job: (q.get('j') || '').slice(0, 80), stock: mm(q.get('s')), waste: mm(q.get('w')), kerf: mm(q.get('k')), mode: q.get('m') === 'single' ? 'single' : 'paired', group: q.get('g') || '2' });
+  const rows = q.get('p').split(';').filter(Boolean).slice(0, 2000).map((part) => {
+    const [l, n] = part.split('*');
+    return { len: mm(l), qty: String(n || '') };
+  });
+  state.rows = rows.length ? rows : [blankRow()];
+  // Drop the hash so a later reload shows the user's own edits, not the link.
+  try { history.replaceState(null, '', location.href.split('#')[0]); } catch { /* not allowed here */ }
+  return true;
+}
+
+/* ---------- Validation ---------- */
+function validate() {
+  const errors = { settings: [], fields: new Set(), rows: new Map(), general: '' };
+  const bad = (id, msg) => { errors.settings.push(msg); errors.fields.add(id); };
+  const { stock, waste, kerf } = state;
+  if (stock.t === null || stock.t <= 0 || stock.t > MAX_LENGTH) bad('stock', `Stock length must be ${HINT} above zero.`);
+  if (waste.t === null) bad('waste', `Minimum waste must be ${HINT}, zero or more.`);
+  else if (stock.t && waste.t >= stock.t) bad('waste', 'Minimum waste must be less than the stock length.');
+  if (kerf.t === null) bad('kerf', 'Saw kerf must be zero or more.');
+  const group = parseCount(state.group);
+  if (state.mode === 'paired' && (!group || group < 2 || group > 20)) bad('group', 'Stock pieces cut together must be from 2 to 20.');
+
+  const usable = stock.t - waste.t, merged = new Map();
+  let total = 0, filled = 0;
+  state.rows.forEach((r, i) => {
+    if (isBlank(r)) return;
+    filled++;
+    const msgs = [], fail = (field, msg) => { msgs.push({ field, msg }); };
+    const qty = parseCount(String(r.qty));
+    if (!r.len.s.trim()) fail('len', 'Enter a length.');
+    else if (r.len.t === null) fail('len', `Length must be ${HINT} above zero.`);
+    else if (r.len.t <= 0) fail('len', 'Length must be above zero.');
+    else if (!errors.settings.length && r.len.t + kerf.t > usable) {
+      fail('len', `Too long: ${fmt(r.len.t)} mm${kerf.t ? ` plus ${fmt(kerf.t)} mm kerf` : ''} is more than the usable ${fmt(usable)} mm. Use longer stock, or split it and join the parts.`);
+    }
+    if (!String(r.qty).trim()) fail('qty', 'Enter a quantity.');
+    else if (!qty) fail('qty', 'Quantity must be a whole number above zero.');
+    if (msgs.length) { errors.rows.set(i, msgs); return; }
+    total += qty;
+    const m = merged.get(r.len.t) || { len: r.len.t, qty: 0 };
+    m.qty += qty;
+    merged.set(r.len.t, m);
+  });
+  if (!filled) errors.general = 'Add at least one piece to cut.';
+  else if (total > MAX_PIECES) errors.general = `That is ${plural(total, 'piece')}. The limit is ${MAX_PIECES.toLocaleString('en')} per plan, so split the job into parts.`;
+  const ok = !errors.settings.length && !errors.rows.size && !errors.general;
+  const pieces = [...merged.values()].sort((a, b) => b.len - a.len);
+  return {
+    ok, errors, total, distinct: pieces.length, valid: filled - errors.rows.size,
+    input: ok && { stock: stock.t, minWaste: waste.t, kerf: kerf.t, group: state.mode === 'paired' ? group : 1, limit: TIME_LIMIT, pieces },
+  };
+}
+const inputKey = (v) => JSON.stringify(v.input);
+
+/* ---------- Drawing the inputs ---------- */
+function drawRows() {
+  $('rows').innerHTML = state.rows.map((r, i) => `
+    <div class="row" data-i="${i}" role="group" aria-label="Piece ${i + 1}">
+      <input data-f="len" inputmode="numeric" autocomplete="off" aria-label="Length, piece ${i + 1}" aria-describedby="row-err-${i}" value="${esc(r.len.s)}">
+      <div class="stepper">
+        <button type="button" data-step="-1" aria-label="One fewer, piece ${i + 1}"${+r.qty > 1 ? '' : ' disabled'}>−</button>
+        <input data-f="qty" inputmode="numeric" autocomplete="off" aria-label="Quantity, piece ${i + 1}" aria-describedby="row-err-${i}" value="${esc(r.qty)}">
+        <button type="button" data-step="1" aria-label="One more, piece ${i + 1}">+</button>
+      </div>
+      <button type="button" class="icon-btn" data-del aria-label="Delete piece ${i + 1}"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l10 10M14 4L4 14"/></svg></button>
+      <p class="err" id="row-err-${i}"></p>
+    </div>`).join('');
+}
+function drawInputs() {
+  for (const id of ['stock', 'waste', 'kerf']) $(id).value = state[id].s;
+  $('job').value = state.job; $('group').value = state.group;
+  for (const el of document.querySelectorAll('[name=mode]')) el.checked = state[el.name] === el.value;
+  drawRows();
+  refresh();
+}
+/* Everything that depends on the inputs but must not disturb typing. */
+function refresh() {
+  save();
+  const v = validate(), e = v.errors;
+  $('group-field').hidden = state.mode !== 'paired';
+  $('settings-line').textContent = `${state.stock.s || '?'} mm stock, ${state.waste.s || '?'} min waste, ${state.mode === 'paired' ? `cut ${state.group || '?'} at a time` : 'single'}`;
+  $('pieces-sum').textContent = v.total ? `${plural(v.total, 'piece')}, ${plural(v.distinct, 'length')}` : '';
+  $('merge').hidden = !(v.valid > v.distinct);
+  $('settings-err').textContent = showErrors ? e.settings.join(' ') : '';
+  for (const id of ['stock', 'waste', 'kerf', 'group']) $(id).setAttribute('aria-invalid', showErrors && e.fields.has(id));
+  document.querySelectorAll('.row').forEach((row) => {
+    const msgs = (showErrors && e.rows.get(+row.dataset.i)) || [];
+    row.querySelector('.err').textContent = msgs.map((m) => m.msg).join(' ');
+    row.querySelector('[data-step="-1"]').disabled = !(parseCount(state.rows[row.dataset.i].qty) > 1);
+    for (const f of ['len', 'qty']) row.querySelector(`[data-f=${f}]`).setAttribute('aria-invalid', msgs.some((m) => m.field === f));
+  });
+  // The job name is only a title, so it updates the report without a new plan.
+  if ($('job-title')) $('job-title').textContent = state.job.trim() || 'Cutting plan';
+  const stale = $('stale');
+  if (stale && result) stale.hidden = v.ok && inputKey(v) === result.key;
+  return v;
+}
+
+/* ---------- Editing ---------- */
+for (const id of ['stock', 'waste', 'kerf']) $(id).addEventListener('input', (e) => {
+  state[id] = { s: e.target.value, t: parseLength(e.target.value, id === 'kerf' ? 2 : 0) }; refresh();
+});
+for (const id of ['job', 'group']) $(id).addEventListener('input', (e) => { state[id] = e.target.value; refresh(); });
+for (const el of document.querySelectorAll('[name=mode]')) el.addEventListener('change', () => { state.mode = el.value; refresh(); });
+$('rows').addEventListener('input', (e) => {
+  const row = state.rows[e.target.closest('.row').dataset.i], f = e.target.dataset.f;
+  if (f === 'len') row.len = { s: e.target.value, t: parseLength(e.target.value) };
+  else row[f] = e.target.value;
+  refresh();
+});
+$('rows').addEventListener('click', (e) => {
+  const step = e.target.closest('[data-step]');
+  if (step) {
+    const el = step.closest('.row'), row = state.rows[el.dataset.i];
+    row.qty = String(Math.max(1, (parseCount(row.qty) || 0) + +step.dataset.step));
+    el.querySelector('[data-f=qty]').value = row.qty;
+    return refresh();
+  }
+  if (!e.target.closest('[data-del]')) return;
+  const i = +e.target.closest('.row').dataset.i;
+  state.rows.splice(i, 1);
+  if (!state.rows.length) state.rows.push(blankRow());
+  drawRows(); refresh();
+  focusCell(Math.min(i, state.rows.length - 1), 'len');
+});
+$('rows').addEventListener('keydown', (e) => { // Enter moves down the list, adding a row at the end
+  if (e.key !== 'Enter' || e.target.tagName !== 'INPUT') return;
+  e.preventDefault();
+  const i = +e.target.closest('.row').dataset.i;
+  if (i === state.rows.length - 1) addRow(); else focusCell(i + 1, 'len');
+});
+$('rows').addEventListener('paste', (e) => { // pasting a list or spreadsheet cells into any row
+  const text = e.clipboardData.getData('text');
+  if (!/[\n\t]/.test(text.trim())) return;
+  e.preventDefault();
+  if (addBulk(text)) return;
+  $('bulk').open = true; $('bulk-text').value = text; $('bulk-add').click();
+});
+const focusCell = (i, f) => document.querySelector(`.row[data-i="${i}"] [data-f=${f}]`)?.focus();
+function addRow() { state.rows.push(blankRow()); drawRows(); refresh(); focusCell(state.rows.length - 1, 'len'); }
+$('add').addEventListener('click', addRow);
+
+/* "2100 x 10", "2100,10", "2100<tab>10". Any text after the quantity is ignored. */
+function parseBulk(text) {
+  const rows = [], bad = [];
+  text.split(/\r?\n/).forEach((line, n) => {
+    if (!line.trim()) return;
+    const m = /^\s*(\d{1,3}(?:,\d{3})+(?=\s*[x×*\t;])|\d+(?:\.\d+)?)\s*(?:mm|cm|in|")?\s*(?:[x×*,;\t]|\s)\s*(\d+)(?:\s*(?:pcs|pc)\b\.?)?(?:\s*[,;\t]\s*|\s+|$)(.*)$/i.exec(line);
+    const t = m && parseLength(m[1]);
+    // "1,200 x 5" must not be read as length 1, quantity 200.
+    if (!t || !+m[2] || /^[x×*]\s*\d/i.test(m[3])) { bad.push(n + 1); return; }
+    rows.push({ len: { t, s: fmt(t) }, qty: String(+m[2]) });
+  });
+  return { rows, bad };
+}
+function addBulk(text) {
+  const { rows, bad } = parseBulk(text);
+  if (bad.length || !rows.length) return false;
+  state.rows = [...state.rows.filter((r) => !isBlank(r)), ...rows];
+  drawRows(); refresh();
+  toast(`Added ${plural(rows.length, 'size')}`);
+  return true;
+}
+$('bulk-add').addEventListener('click', () => {
+  const text = $('bulk-text').value, { bad } = parseBulk(text);
+  if (addBulk(text)) { $('bulk-text').value = ''; $('bulk-err').textContent = ''; $('bulk').open = false; return; }
+  $('bulk-err').textContent = bad.length
+    ? `Nothing added. Could not read line ${bad.slice(0, 8).join(', ')}${bad.length > 8 ? ' and others' : ''}. Use a form like "2100 x 10", with each length as ${HINT}.`
+    : 'Paste at least one line, for example "2100 x 10".';
+});
+
+$('merge').addEventListener('click', () => {
+  const seen = new Map(), out = [];
+  for (const r of state.rows) {
+    const qty = parseCount(String(r.qty)), first = seen.get(r.len.t);
+    if (!r.len.t || !qty) { out.push(r); continue; }
+    if (!first) { const c = { ...r, qty: String(qty) }; seen.set(r.len.t, c); out.push(c); continue; }
+    first.qty = String(+first.qty + qty);
+  }
+  withUndo('Duplicates merged', () => { state.rows = out; });
+});
+/* Replace the inputs, offering a way back. */
+function withUndo(message, change) {
+  const before = JSON.stringify(state);
+  change(); showErrors = false; drawInputs();
+  toast(message, () => { state = JSON.parse(before); drawInputs(); });
+}
+$('example').addEventListener('click', () => withUndo('Example loaded', () => {
+  const { job } = state;
+  defaults(); state.job = job; state.rows = EXAMPLE.map(([l, q]) => ({ len: mmField(l), qty: String(q) }));
+}));
+$('reset').addEventListener('click', () => { stopWorker(); result = null; withUndo('Inputs cleared', defaults); drawEmpty(); });
+
+let toastTimer;
+function toast(message, undo) {
+  const el = $('toast');
+  el.innerHTML = `<span>${esc(message)}</span>${undo ? '<button type="button">Undo</button>' : '<span></span>'}`;
+  if (undo) el.querySelector('button').onclick = () => { el.hidden = true; undo(); };
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, undo ? 8000 : 3000);
+}
+
+/* ---------- Running the solver in a worker ---------- */
+let worker = null, watchdog, ticker;
+function newWorker() {
+  const src = `const S = (${solverModule})(); onmessage = (e) => postMessage(e.data === 'test' ? S.selfTest() : S.solve(e.data));`;
+  const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+  const w = new Worker(url);
+  URL.revokeObjectURL(url);
+  return w;
+}
+function stopWorker() {
+  worker?.terminate(); worker = null;
+  clearTimeout(watchdog); clearInterval(ticker);
+  $('calc').disabled = false; $('calc').textContent = 'Calculate';
+}
+$('inputs').addEventListener('submit', (e) => { e.preventDefault(); calculate(); });
+
+function calculate() {
+  showErrors = true;
+  const v = refresh();
+  if (!v.ok) return reportInvalid(v);
+  stopWorker();
+  $('toast').hidden = true;
+  const job = { input: v.input, key: inputKey(v), date: new Date() };
+  const begin = Date.now(), secs = v.input.limit / 1000;
+  $('calc').disabled = true;
+  $('calc').innerHTML = '<span class="spin" aria-hidden="true"></span>Calculating';
+  $('live').textContent = 'Calculating the cutting plan.';
+  $('results').innerHTML = `<div class="card empty no-print"><span class="spin"></span><h2>Finding the best plan</h2><p class="muted">Up to ${secs} s. <span id="elapsed">0</span> s so far.</p></div>`;
+  ticker = setInterval(() => { const el = $('elapsed'); if (el) el.textContent = Math.floor((Date.now() - begin) / 1000); }, 500);
+
+  const finish = (plan) => {
+    stopWorker();
+    // Never show a plan that has not passed the independent check.
+    const problems = Solver.verify(job.input, plan);
+    if (problems.length) return drawError('The plan failed its safety check, so it is not shown.', problems);
+    result = { ...job, plan };
+    drawResult();
+  };
+  const fail = () => { stopWorker(); drawError('The calculation stopped unexpectedly.', ['Try again, or split the job into smaller parts.']); };
+  try {
+    worker = newWorker();
+    worker.onmessage = (e) => finish(e.data);
+    worker.onerror = (e) => { e.preventDefault(); fail(); };
+    worker.postMessage(job.input);
+    watchdog = setTimeout(fail, v.input.limit + 10000);
+  } catch { // workers blocked by the browser: solve here, briefly
+    setTimeout(() => { try { finish(Solver.solve({ ...job.input, limit: Math.min(job.input.limit, 1500) })); } catch { fail(); } }, 30);
+  }
+}
+function reportInvalid(v) {
+  const e = v.errors;
+  if (e.settings.length) { $('settings').open = true; $([...e.fields][0]).focus(); }
+  else if (e.rows.size) { const [i, msgs] = [...e.rows][0]; focusCell(i, msgs[0].field); }
+  else focusCell(0, 'len');
+  const n = e.rows.size, msg = e.general || (e.settings.length ? 'Fix the settings marked in red.' : `Fix ${plural(n, 'row')} marked in red.`);
+  toast(msg);
+  $('live').textContent = msg + ' ' + e.settings.join(' ');
+}
+
+/* ---------- Results ---------- */
+function drawEmpty() {
+  $('results').innerHTML = `<div class="card empty no-print">
+    <div class="demo" aria-hidden="true"><i style="width:44%"></i><i style="width:30%"></i><i style="width:14%"></i><i class="off"></i></div>
+    <h2>No plan yet</h2>
+    <p class="muted">List the pieces you need, then press Calculate.</p></div>
+    <p class="print-only">No cutting plan has been calculated yet.</p>`;
+}
+function drawError(title, list) {
+  result = null;
+  $('results').innerHTML = `<div class="note bad" role="alert"><strong>${esc(title)}</strong><ul>${list.slice(0, 6).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
+}
+
+const letter = (i) => (i < 26 ? '' : String.fromCharCode(64 + Math.floor(i / 26))) + String.fromCharCode(65 + (i % 26));
+const fillClass = (i) => `f${i % 8}` + (i >= 8 ? ` v${((Math.floor(i / 8) - 1) % 3) + 1}` : '');
+
+/* All derived figures in one place, shared by screen, text and CSV. */
+function figures(r = result) {
+  const { input, plan } = r, N = input.group, f = fmt, F = fmtBig;
+  const stock = Solver.stockCount(plan), material = stock * input.stock;
+  const required = input.pieces.reduce((s, p) => s + p.len * p.qty, 0);
+  const pieceCount = input.pieces.reduce((s, p) => s + p.qty, 0);
+  const cut = new Map();
+  for (const p of plan.patterns) for (const c of p.cuts) cut.set(c.len, (cut.get(c.len) || 0) + c.count * p.stockPieces);
+  const formula = (p) => p.cuts.map((c) => (c.count > 1 ? `${c.count} × ` : '') + f(c.len)).join(' + ');
+  const sequence = (p) => p.cuts.flatMap((c) => Array(c.count).fill(f(c.len)));
+  const total = (key) => plan.patterns.reduce((s, p) => s + p[key] * p.stockPieces, 0);
+  return {
+    ...r, N, f, F, stock, material, required, pieceCount, cut, formula, sequence,
+    waste: material - required, kerfTotal: total('kerf'), usedTotal: total('used'), offcutTotal: total('waste'),
+    yield: (100 * required / material).toFixed(1) + '%',
+    runs: plan.patterns.reduce((s, p) => s + p.runs, 0),
+    modeText: N > 1 ? `Paired, ${N} stock pieces at a time` : 'Single',
+    status: plan.proven ? 'Proven optimal' : 'Best found (optimality not proven)',
+    groupName: N === 2 ? 'Pairs' : `Groups of ${N}`,
+    usedSum: (p) => `${sequence(p).join(' + ')}${p.kerf ? ` + ${f(p.kerf)} kerf` : ''}${p.pieces > 1 || p.kerf ? ` = ${f(p.used)}` : ''} mm`,
+    repeat: (p) => (p.stockPieces === 1 ? 'Cut on 1 stock piece'
+      : p.perRun > 1 ? `Repeated on ${p.stockPieces} stock pieces (${plural(p.runs, 'run')} of ${p.perRun})` : `Repeated on ${p.stockPieces} stock pieces`),
+  };
+}
+
+/* Plain-language proof for one packing (main groups or leftovers). */
+function proofLines(x, info, isMain) {
+  const what = isMain && x.N > 1 ? 'run' : 'stock piece', lines = [];
+  const kerf = x.input.kerf ? ', kerf included' : '';
+  lines.push(`Total length to place${isMain && x.N > 1 ? ' per stock piece in a run' : ''}: ${x.F(info.total)} mm${kerf}. Usable length: ${x.F(x.plan.usable)} mm.`);
+  lines.push(`Lower bound: ${x.F(info.total)} ÷ ${x.F(x.plan.usable)} = ${(info.total / x.plan.usable).toFixed(2)}, so at least ${plural(info.lb, what)}.`);
+  if (info.strongLb > info.lb) lines.push(`A tighter bound, from which pieces can share a stock piece, raises this to ${info.strongLb}.`);
+  const ruled = info.ruledOut.filter((b) => b >= info.strongLb);
+  if (ruled.length) lines.push(`The search showed that ${ruled.join(', ')} cannot work.`);
+  if (info.undecided.length) lines.push(`Time ran out before it could settle whether ${info.undecided.join(' or ')} would work.`);
+  lines.push(`Plan: ${plural(info.bins, what)}${info.heuristic > info.bins ? ` (simple first-fit or best-fit needs ${info.heuristic})` : ''}. ${info.proven ? 'Proven optimal.' : 'Best found, optimality not proven.'}`);
+  return lines;
+}
+function proofs(x) {
+  const out = [];
+  if (x.plan.main.bins) out.push([x.N > 1 ? `Main patterns, cut ${x.N} at a time` : 'All pieces', proofLines(x, x.plan.main, true)]);
+  if (x.plan.rest.bins) out.push(['Leftover pieces, cut singly', proofLines(x, x.plan.rest, false)]);
+  return out;
+}
+
+function drawResult() {
+  const x = figures(), { input, plan, f, F } = x;
+  const index = new Map(input.pieces.map((p, i) => [p.len, i]));
+  const tick = '<span class="ok" aria-hidden="true">✓</span>';
+
+  const bar = (p) => {
+    const pct = (t) => (100 * t / input.stock).toFixed(4) + '%';
+    const kerf = input.kerf ? `<span class="kerf" style="width:${pct(input.kerf)}"></span>` : '';
+    const segs = p.cuts.flatMap((c) => Array(c.count).fill(
+      `<span class="seg ${fillClass(index.get(c.len))}" style="width:${pct(c.len)}" title="${f(c.len)} mm"><span class="tag full">${f(c.len)}</span><span class="tag key">${letter(index.get(c.len))}</span></span>${kerf}`)).join('');
+    return `<div class="bar${p.pieces > 40 ? ' dense' : ''}" role="img" aria-label="${esc(`${x.formula(p)}, offcut ${f(p.waste)} mm`)}">${segs}<span class="off" title="Offcut ${f(p.waste)} mm"></span></div>`;
+  };
+
+  $('results').innerHTML = `
+    <div class="print-only print-head"><h1 id="job-title"></h1>
+      <p>${esc(x.date.toLocaleDateString(undefined, { dateStyle: 'long' }))}. Stock length ${f(input.stock)} mm. Minimum waste ${f(input.minWaste)} mm. Mode: ${x.modeText}.${input.kerf ? ` Kerf ${f(input.kerf)} mm.` : ''}</p></div>
+    <div class="note warn flex no-print" id="stale" hidden><span>The inputs have changed since this plan was made.</span><button type="button" class="btn" data-act="recalc">Recalculate</button></div>
+
+    <section class="card">
+      <div class="head"><h2>Summary</h2><span class="badge ${plan.proven ? 'good' : 'warn'}">${x.status}</span></div>
+      <div class="stats">
+        <div class="stat hero"><b>${x.stock.toLocaleString('en')}</b><span>stock ${x.stock === 1 ? 'piece' : 'pieces'} of ${f(input.stock)} mm</span></div>
+        <div class="stat"><b>${F(x.material)}</b><span>mm of material</span></div>
+        <div class="stat"><b>${F(x.waste)}</b><span>mm of waste${x.kerfTotal ? `, ${F(x.kerfTotal)} of it kerf` : ''}</span></div>
+        <div class="stat"><b>${x.yield}</b><span>yield</span></div>
+        <div class="stat"><b>${plan.patterns.length}</b><span>distinct ${plan.patterns.length === 1 ? 'pattern' : 'patterns'}</span></div>
+      </div>
+      <div class="btns no-print" style="margin-top:14px">
+        <button type="button" class="btn primary print-btn" data-act="print"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 8V3h10v5M7 17H4a1 1 0 0 1-1-1v-6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6a1 1 0 0 1-1 1h-3M7 14h10v7H7z"/></svg>Print report</button>
+        <button type="button" class="btn csv-btn" data-act="csv">Download CSV</button>
+        <button type="button" class="btn square" data-act="copy" aria-label="Copy as text" title="Copy as text"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg></button>
+        <button type="button" class="btn square" data-act="share" aria-label="Copy share link" title="Copy share link"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg></button>
+      </div>
+    </section>
+
+    <section class="card no-print"><h2>Cut bars</h2>
+      <ul class="legend" aria-label="Legend">
+        ${input.pieces.map((p, i) => `<li><span class="sw ${fillClass(i)}"><span class="tag" style="padding:0 3px">${letter(i)}</span></span>${f(p.len)}</li>`).join('')}
+        <li><span class="sw off"></span>Offcut</li>
+      </ul>
+      <div style="margin-top:16px">${plan.patterns.map((p) => `
+        <div class="pat"><div class="pat-head"><strong>${p.id}: cut on ${plural(p.stockPieces, 'piece')}</strong><span class="muted">${f(p.waste)} mm offcut</span></div>${bar(p)}</div>`).join('')}</div>
+    </section>
+
+    <section class="card"><h2>Cutting table</h2>
+      <div class="scroll" tabindex="0" role="region" aria-label="Patterns table"><table>
+        <thead><tr><th scope="col">Pattern</th><th scope="col" class="l">Pieces per stock piece</th><th scope="col">Runs</th><th scope="col">Stock pieces</th><th scope="col">Length used</th><th scope="col">Waste per piece</th></tr></thead>
+        <tbody>${plan.patterns.map((p) => `<tr><th scope="row">${p.id}</th><td class="l wrapcell">${x.formula(p)}</td><td>${p.runs}</td><td>${p.stockPieces}</td><td>${f(p.used)}</td><td>${f(p.waste)}</td></tr>`).join('')}</tbody>
+        <tfoot><tr><th scope="row">Total</th><td class="l wrapcell">All stock pieces</td><td>${x.runs}</td><td>${x.stock}</td><td>${F(x.usedTotal)}</td><td>${F(x.offcutTotal)}</td></tr></tfoot>
+      </table></div>
+      ${x.kerfTotal ? `<p class="muted small" style="margin-top:8px">Length used includes ${f(input.kerf)} mm of kerf per cut.</p>` : ''}
+    </section>
+
+    <section class="card no-print"><h2>Requirements check</h2>
+      <div class="scroll" tabindex="0" role="region" aria-label="Requirements table"><table>
+        <thead><tr><th scope="col">Length</th><th scope="col">Quantity</th>${x.N > 1 ? `<th scope="col">${x.groupName}</th><th scope="col">Singles</th>` : ''}<th scope="col">Cut / required</th></tr></thead>
+        <tbody>${input.pieces.map((p) => `<tr><th scope="row">${f(p.len)}</th><td>${p.qty}</td>${x.N > 1 ? `<td>${Math.floor(p.qty / x.N)}</td><td>${p.qty % x.N}</td>` : ''}<td>${x.cut.get(p.len)} / ${p.qty} ${tick}<span class="sr"> matches</span></td></tr>`).join('')}</tbody>
+      </table></div>
+    </section>
+
+    <section class="card no-print"><h2>Detailed report</h2>
+      <div class="steps">${plan.patterns.map((p) => `
+        <div class="step"><h3>${p.id}</h3><dl>
+          <dt>Cut in order</dt><dd>${x.sequence(p).join(', ')}</dd>
+          <dt>Used</dt><dd>${x.usedSum(p)}</dd>
+          <dt>Waste</dt><dd>${f(input.stock)} − ${f(p.used)} = ${f(p.waste)} mm</dd>
+          <dt>Repeat</dt><dd>${x.repeat(p)}</dd></dl></div>`).join('')}</div>
+      <div class="proof"><h3>How good is this plan?</h3>
+        ${proofs(x).map(([title, lines]) => `<div><strong class="small">${title}</strong><ul class="small">${lines.map((l) => `<li>${l}</li>`).join('')}</ul></div>`).join('')}
+        <p class="muted small">Solved in ${(plan.ms / 1000).toFixed(1)} s. Piece counts and minimum waste were checked again before display.</p></div>
+    </section>`;
+
+  refresh();
+  $('live').textContent = `Plan ready. ${plural(x.stock, 'stock piece')}, ${x.yield} yield, ${plural(plan.patterns.length, 'pattern')}. ${x.status}.`;
+  if (matchMedia('(max-width: 999px)').matches) $('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+/* Browsers suggest the page title as the PDF file name. */
+const pageTitle = document.title;
+addEventListener('beforeprint', () => { if (result && state.job.trim()) document.title = state.job.trim() + ' - cutting plan'; });
+addEventListener('afterprint', () => { document.title = pageTitle; });
+
+/* ---------- Report actions ---------- */
+$('results').addEventListener('click', (e) => {
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  if (act === 'recalc') calculate();
+  if (act === 'print') window.print();
+  if (act === 'copy') copy(reportText(), 'Report copied');
+  if (act === 'csv') downloadCsv();
+  if (act === 'share') copy(shareUrl(), 'Link copied');
+});
+async function copy(text, done) {
+  try { await navigator.clipboard.writeText(text); return toast(done); } catch { /* fall through */ }
+  const t = document.createElement('textarea');
+  t.value = text; t.style.cssText = 'position:fixed;opacity:0';
+  document.body.append(t); t.select();
+  const ok = document.execCommand('copy');
+  t.remove();
+  if (ok) toast(done); else window.prompt('Copy this text:', text);
+}
+function reportText() {
+  const x = figures(), { f, F, input, plan } = x;
+  return [
+    state.job.trim() || 'CUTTING PLAN', x.date.toLocaleDateString(undefined, { dateStyle: 'long' }),
+    `Stock length ${f(input.stock)} mm, minimum waste ${f(input.minWaste)} mm, kerf ${f(input.kerf)} mm`, `Mode: ${x.modeText}`, '',
+    `Stock pieces: ${x.stock}`, `Material: ${F(x.material)} mm`, `Waste: ${F(x.waste)} mm`, `Yield: ${x.yield}`, `Patterns: ${plan.patterns.length}`, `Result: ${x.status}`, '',
+    'PIECES', ...input.pieces.map((p) => `${f(p.len)} × ${p.qty}: cut ${x.cut.get(p.len)} of ${p.qty}`), '',
+    'CUTTING TABLE', ...plan.patterns.flatMap((p) => [`${p.id}: ${x.formula(p)}`, `  Used: ${x.usedSum(p)}`, `  Waste: ${f(input.stock)} − ${f(p.used)} = ${f(p.waste)} mm`, `  ${x.repeat(p)}`]), '',
+    'LOWER BOUND', ...proofs(x).flatMap(([t, lines]) => [t, ...lines.map((l) => '  ' + l)]),
+  ].join('\n');
+}
+function downloadCsv() {
+  const x = figures(), { f, input, plan } = x;
+  // Quote everything; a leading ' stops spreadsheets running a job name as a formula.
+  const cell = (v) => `"${String(v).replace(/^(?=[=+\-@\t\r])/, "'").replace(/"/g, '""')}"`;
+  const rows = [
+    ['Job', state.job.trim()], ['Cutting plan', x.date.toLocaleDateString('en-CA')], ['Units', 'mm'], ['Stock length', f(input.stock)], ['Minimum waste', f(input.minWaste)], ['Kerf', f(input.kerf)], ['Mode', x.modeText],
+    ['Stock pieces', x.stock], ['Yield', x.yield], ['Result', x.status], [],
+    ['Pattern', 'Pieces per stock piece', 'Runs', 'Stock pieces', 'Length used', 'Waste per piece'],
+    ...plan.patterns.map((p) => [p.id, x.formula(p).replace(/×/g, 'x'), p.runs, p.stockPieces, f(p.used), f(p.waste)]),
+    ['Total', '', x.runs, x.stock, f(x.usedTotal), f(x.offcutTotal)], [],
+    ['Length', 'Required', 'Cut'],
+    ...input.pieces.map((p) => [f(p.len), p.qty, x.cut.get(p.len)]),
+  ];
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
+  a.download = `cutting-plan-${x.date.toLocaleDateString('en-CA')}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/* ---------- Self-test: results appear in the console ---------- */
+function runSelfTest() {
+  const report = (rows) => {
+    console.table(rows);
+    const failed = rows.filter((r) => !r.pass).length;
+    console[failed ? 'error' : 'info'](failed ? `Self-test: ${failed} FAILED` : `Self-test: all ${rows.length} passed`);
+  };
+  try {
+    const w = newWorker();
+    w.onmessage = (e) => { report(e.data); w.terminate(); };
+    w.postMessage('test');
+  } catch { report(Solver.selfTest()); }
+}
+
+/* ---------- Start ---------- */
+function openLink() { if (!loadHash()) return false; drawInputs(); calculate(); return true; }
+defaults();
+$('settings').open = matchMedia('(min-width: 1000px)').matches;
+drawEmpty();
+if (!openLink()) { load(); drawInputs(); }
+window.addEventListener('hashchange', openLink);
+runSelfTest();
+</script>
+</body>
+</html>
