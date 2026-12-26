@@ -5,6 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>Cutting Plan Optimiser</title>
+<!-- Home Screen app: only used when the page is served from a website -->
+<meta name="theme-color" content="#f1f4f4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1514" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Cutting Plan">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b5f6e'/%3E%3Cpath d='M6 13h9v6H6zM17 13h5v6h-5z' fill='%23fff'/%3E%3Cpath d='M24 13h2v6h-2z' fill='%23fff' opacity='.45'/%3E%3C/svg%3E">
 <style>
 /* ---------- Tokens ---------- */
@@ -36,7 +44,7 @@ html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0; background: var(--bg); color: var(--ink);
   font: 16px/1.5 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  padding-bottom: calc(84px + env(safe-area-inset-bottom));  /* room for the sticky button */
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) calc(84px + env(safe-area-inset-bottom)) env(safe-area-inset-left);  /* notch, and room for the sticky button */
 }
 h1, h2, h3, p { margin: 0; }
 h1 { font-size: 1.35rem; line-height: 1.2; letter-spacing: -.015em; }
@@ -1245,9 +1253,13 @@ function downloadCsv() {
     ['Length', 'Required', 'Cut'],
     ...input.pieces.map((p) => [f(p.len), p.qty, x.cut.get(p.len)]),
   ];
+  const name = `cutting-plan-${x.date.toLocaleDateString('en-CA')}.csv`;
+  const file = new File(['\ufeff' + rows.map((r) => r.map(cell).join(',')).join('\r\n')], name, { type: 'text/csv' });
+  // An iPhone Home Screen app has no downloads, so offer the share sheet there.
+  if (navigator.standalone && navigator.canShare?.({ files: [file] })) { navigator.share({ files: [file] }).catch(() => {}); return; }
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
-  a.download = `cutting-plan-${x.date.toLocaleDateString('en-CA')}.csv`;
+  a.href = URL.createObjectURL(file);
+  a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
@@ -1274,6 +1286,8 @@ drawEmpty();
 if (!openLink()) { load(); drawInputs(); }
 window.addEventListener('hashchange', openLink);
 runSelfTest();
+// Keep a copy for offline use when served from a website (not from a local file).
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 </script>
 </body>
 </html>
