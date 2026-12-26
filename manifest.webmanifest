@@ -1,6 +1,7 @@
 {
-  "name": "Cutting Plan Optimiser",
-  "short_name": "Cutting Plan",
+  "name": "Kerf",
+  "short_name": "Kerf",
+  "description": "Cutting plan optimiser for timber, aluminium and other linear stock",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
