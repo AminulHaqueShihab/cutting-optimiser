@@ -180,6 +180,12 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; }
 td.wrapcell { white-space: normal; min-width: 150px; }
 .ok { color: var(--good); font-weight: 700; }
 
+/* Paired / single view switch */
+#view { background: var(--card); box-shadow: var(--shadow); }
+#view label:has(:disabled) { color: var(--muted); cursor: progress; }
+#view .wait { display: flex; align-items: center; gap: 8px; }
+#view .spin { width: 14px; height: 14px; border-width: 2px; }
+
 /* Cut bars */
 .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: .875rem; list-style: none; padding: 0; margin: 0; }
 .legend li { display: flex; align-items: center; gap: 6px; }
@@ -1012,7 +1018,7 @@ function toast(message, undo) {
 }
 
 /* ---------- Running the solver in a worker ---------- */
-let worker = null, watchdog, ticker;
+let worker = null, compareWorker = null, watchdog, ticker;
 function newWorker() {
   const src = `const S = (${solverModule})(); onmessage = (e) => postMessage(e.data === 'test' ? S.selfTest() : S.solve(e.data));`;
   const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
@@ -1022,6 +1028,7 @@ function newWorker() {
 }
 function stopWorker() {
   worker?.terminate(); worker = null;
+  compareWorker?.terminate(); compareWorker = null;
   clearTimeout(watchdog); clearInterval(ticker);
   $('calc').disabled = false; $('calc').textContent = 'Calculate';
 }
@@ -1048,6 +1055,7 @@ function calculate() {
     if (problems.length) return drawError('The plan failed its safety check, so it is not shown.', problems);
     result = { ...job, plan };
     drawResult();
+    if (job.input.group > 1) solveSingle(result);
   };
   const fail = () => { stopWorker(); drawError('The calculation stopped unexpectedly.', ['Try again, or split the job into smaller parts.']); };
   try {
@@ -1085,6 +1093,41 @@ function drawError(title, list) {
 
 const letter = (i) => (i < 26 ? '' : String.fromCharCode(64 + Math.floor(i / 26))) + String.fromCharCode(65 + (i % 26));
 const fillClass = (i) => `f${i % 8}` + (i >= 8 ? ` v${((Math.floor(i / 8) - 1) % 3) + 1}` : '');
+
+/* ---------- Paired / single views ----------
+ * In Paired mode the single plan is worked out too, in the background, so the
+ * results can switch between them. Each result points at its counterpart in
+ * `other`: undefined while being solved, null if there is none to show. */
+function solveSingle(paired) {
+  const input = { ...paired.input, group: 1 };
+  const done = (single) => {
+    compareWorker?.terminate(); compareWorker = null;
+    if (result !== paired) return;
+    paired.other = single;
+    drawViewSwitch();
+  };
+  try {
+    compareWorker = newWorker();
+    // Same key: both views belong to the same inputs, so they go stale together.
+    compareWorker.onmessage = (e) => done(Solver.verify(input, e.data).length ? null : { input, plan: e.data, key: paired.key, date: paired.date, other: paired });
+    compareWorker.onerror = (e) => { e.preventDefault(); done(null); };
+    compareWorker.postMessage(input);
+  } catch { done(null); }
+}
+function drawViewSwitch() {
+  const el = $('view'), isPaired = result.input.group > 1;
+  el.hidden = result.other === null || (!isPaired && !result.other);
+  if (el.hidden) return;
+  const N = (isPaired ? result : result.other).input.group, waiting = !result.other;
+  const option = (name, on, busy) => `<label><input type="radio" name="view"${on ? ' checked' : ''}${busy ? ' disabled' : ''}>${busy ? `<span class="wait"><span class="spin" aria-hidden="true"></span>${name}</span>` : name}</label>`;
+  el.innerHTML = option(N === 2 ? 'Paired' : `Paired × ${N}`, isPaired, false) + option('Single', !isPaired, waiting);
+}
+$('results').addEventListener('change', (e) => {
+  if (e.target.name !== 'view') return;
+  result = result.other;         // already solved and checked; settings stay as they are
+  drawResult(false);
+  document.querySelector('[name=view]:checked').focus({ preventScroll: true });
+});
 
 /* All derived figures in one place, shared by screen, text and CSV. */
 function figures(r = result) {
@@ -1131,7 +1174,7 @@ function proofs(x) {
   return out;
 }
 
-function drawResult() {
+function drawResult(scroll = true) {
   const x = figures(), { input, plan, f, F } = x;
   const index = new Map(input.pieces.map((p, i) => [p.len, i]));
   const tick = '<span class="ok" aria-hidden="true">✓</span>';
@@ -1148,6 +1191,8 @@ function drawResult() {
     <div class="print-only print-head"><h1 id="job-title"></h1>
       <p>${esc(x.date.toLocaleDateString(undefined, { dateStyle: 'long' }))}. Stock length ${f(input.stock)} mm. Minimum waste ${f(input.minWaste)} mm. Mode: ${x.modeText}.${input.kerf ? ` Kerf ${f(input.kerf)} mm.` : ''}</p></div>
     <div class="note warn flex no-print" id="stale" hidden><span>The inputs have changed since this plan was made.</span><button type="button" class="btn" data-act="recalc">Recalculate</button></div>
+
+    <div class="seg-ctl no-print" id="view" role="radiogroup" aria-label="Plan to show"></div>
 
     <section class="card">
       <div class="head"><h2>Summary</h2><span class="badge ${plan.proven ? 'good' : 'warn'}">${x.status}</span></div>
@@ -1203,9 +1248,10 @@ function drawResult() {
         <p class="muted small">Solved in ${(plan.ms / 1000).toFixed(1)} s. Piece counts and minimum waste were checked again before display.</p></div>
     </section>`;
 
+  drawViewSwitch();
   refresh();
   $('live').textContent = `Plan ready. ${plural(x.stock, 'stock piece')}, ${x.yield} yield, ${plural(plan.patterns.length, 'pattern')}. ${x.status}.`;
-  if (matchMedia('(max-width: 999px)').matches) $('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (scroll && matchMedia('(max-width: 999px)').matches) $('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 /* Browsers suggest the page title as the PDF file name. */
